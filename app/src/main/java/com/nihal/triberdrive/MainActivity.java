@@ -1,0 +1,454 @@
+package com.nihal.triberdrive;
+
+import android.Manifest;
+import android.app.Activity;
+import android.app.AlertDialog;
+import android.content.Context;
+import android.content.Intent;
+import android.content.ComponentName;
+import android.content.ClipData;
+import android.content.SharedPreferences;
+import android.content.pm.PackageManager;
+import android.content.pm.ResolveInfo;
+import android.graphics.*;
+import android.location.*;
+import android.media.AudioManager;
+import android.media.AudioAttributes;
+import android.media.MediaMetadata;
+import android.media.session.*;
+import android.net.Uri;
+import android.os.*;
+import android.provider.Settings;
+import android.speech.tts.TextToSpeech;
+import android.text.InputType;
+import android.view.*;
+import android.widget.*;
+import org.json.JSONObject;
+import java.io.*;
+import java.net.*;
+import java.nio.charset.StandardCharsets;
+import java.text.SimpleDateFormat;
+import java.util.*;
+import java.util.concurrent.*;
+
+public final class MainActivity extends Activity implements LocationListener {
+    private static final int LOC_REQUEST=501,FUEL_LOC_REQUEST=502,CSV_REQUEST=503;
+    private static final float W=1920f,H=1080f;
+    private static final int BG=0xff080a0c,PANEL=0xc923292e,PANEL2=0xff242b31,BORDER=0xff626b73,WHITE=0xfffafafa,MUTED=0xffb8bfc5,DIM=0xff929da6,GOLD=0xffffc46a;
+    private static final String METRO="com.metrolist.music",YOUTUBE="com.google.android.youtube",YTM="com.google.android.apps.youtube.music";
+    private final Handler handler=new Handler(Looper.getMainLooper());
+    private final ExecutorService io=Executors.newSingleThreadExecutor();
+    private final ExecutorService network=Executors.newSingleThreadExecutor();
+    private long lastDrawSecond=-1;
+    private Dashboard root;private SharedPreferences pref;
+    private AudioManager audio;private MediaSessionManager sessions;private MediaController controller;
+    private LocationManager loc;private Location gps;
+    private FuelStore fuelStore;private FuelStore.Entry lastFill;private FuelMath.Result mileage;
+    private boolean visible,locationSubscribed,sessionRegistered,mediaAccess,playing,weatherBusy,previewing,pendingFuelForm;
+    private String title="Connect your music",artist="Select Metrolist or YouTube",source="Auto",sourceLabel="Media source";
+    private PlaybackState playback;private long duration,positionAtUpdate,positionUpdateElapsed;private float playbackSpeed;
+    private Bitmap albumArt;
+    private int brightnessIndex=1;private final float[] brightnessLevels={.35f,.70f,1f};
+    private Integer weatherTemp;private long weatherUpdated,lastWeatherAttempt;
+    private VideoView splash;private TextToSpeech tts;private static boolean firstLaunchShown;
+    private final String[] announcements={"Off","Assalamualaikum, Captain Nihal. Systems ready. Passengers, please fasten your seat belts.","Assalamualaikum, Captain Nihal. Welcome back. All systems ready for takeoff."};
+    private final Runnable drawTick=new Runnable(){@Override public void run(){
+        if(!visible)return;
+        if(playing){
+            if(root!=null)root.vinyl.invalidate();long sec=position()/1000;if(sec!=lastDrawSecond){lastDrawSecond=sec;if(root!=null)root.art.invalidate();}
+            handler.postDelayed(this,pref.getBoolean("low_power",true)?83:50);
+        }else{refresh();handler.postDelayed(this,locationSubscribed?5000:Math.max(1000,60000-System.currentTimeMillis()%60000));}
+    }};
+    private final MediaSessionManager.OnActiveSessionsChangedListener sessionListener=list->selectSession(list);
+    private final MediaController.Callback mediaCallback=new MediaController.Callback(){
+        @Override public void onMetadataChanged(MediaMetadata m){applyMetadata(m);}
+        @Override public void onPlaybackStateChanged(PlaybackState s){applyPlayback(s);}
+        @Override public void onSessionDestroyed(){bindController(null);refreshSessions();}
+    };
+
+    @Override protected void onCreate(Bundle b){
+        super.onCreate(b);pref=getSharedPreferences("drive_v2",MODE_PRIVATE);
+        audio=(AudioManager)getSystemService(AUDIO_SERVICE);sessions=(MediaSessionManager)getSystemService(MEDIA_SESSION_SERVICE);loc=(LocationManager)getSystemService(LOCATION_SERVICE);
+        fuelStore=new FuelStore(this);source=pref.getString("source","Auto");
+        if(pref.contains("weather_temp")){weatherTemp=pref.getInt("weather_temp",0);weatherUpdated=pref.getLong("weather_time",0);}
+        root=new Dashboard(this);setContentView(root);immersive();loadFuel();
+        if(!firstLaunchShown&&b==null){firstLaunchShown=true;if(pref.getBoolean("startup_video",false))showStartup();}
+    }
+    private void immersive(){getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_FULLSCREEN|View.SYSTEM_UI_FLAG_HIDE_NAVIGATION|View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY|View.SYSTEM_UI_FLAG_LAYOUT_STABLE|View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN|View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION);}
+    @Override public void onWindowFocusChanged(boolean has){super.onWindowFocusChanged(has);if(has)immersive();}
+    @Override protected void onResume(){super.onResume();visible=true;subscribeLocation();attachSessions();scheduleDraw();if(pendingFuelForm){pendingFuelForm=false;handler.post(()->fuelForm());}}
+    @Override protected void onPause(){visible=false;handler.removeCallbacks(drawTick);detachSessions();unsubscribeLocation();stopStartup();super.onPause();}
+    @Override protected void onDestroy(){handler.removeCallbacksAndMessages(null);detachSessions();unsubscribeLocation();stopStartup();if(tts!=null){tts.stop();tts.shutdown();tts=null;}network.shutdown();io.execute(()->fuelStore.close());io.shutdown();super.onDestroy();}
+    private void refresh(){if(root!=null&&!isFinishing()&&!isDestroyed()){root.art.invalidate();root.vinyl.invalidate();}}
+    private void scheduleDraw(){handler.removeCallbacks(drawTick);if(visible)handler.post(drawTick);}
+    private void message(String s){if(!isFinishing())Toast.makeText(this,s,Toast.LENGTH_SHORT).show();}
+    private void open(Intent i){try{startActivity(i);}catch(Exception e){message("Not supported by this head unit.");}}
+    private void settings(String action){open(new Intent(action));}
+    private boolean openPackage(String name){Intent i=getPackageManager().getLaunchIntentForPackage(name);if(i==null)return false;open(i);return true;}
+    private void wifi(){settings(Settings.ACTION_WIFI_SETTINGS);}
+    private void bluetooth(){settings(Settings.ACTION_BLUETOOTH_SETTINGS);}
+    private void brightness(){brightnessIndex=(brightnessIndex+1)%brightnessLevels.length;WindowManager.LayoutParams p=getWindow().getAttributes();p.screenBrightness=brightnessLevels[brightnessIndex];getWindow().setAttributes(p);message("Launcher brightness: "+Math.round(p.screenBrightness*100)+"%");refresh();}
+    private void volume(int direction){try{audio.adjustStreamVolume(AudioManager.STREAM_MUSIC,direction,AudioManager.FLAG_SHOW_UI);refresh();}catch(Exception e){message("Volume unavailable");}}
+    private void mute(){volume(AudioManager.ADJUST_TOGGLE_MUTE);}
+    private void maps(String destination){
+        if(destination!=null&&!destination.trim().isEmpty()){
+            Intent direct=new Intent(Intent.ACTION_VIEW,Uri.parse("google.navigation:q="+Uri.encode(destination)));direct.setPackage("com.google.android.apps.maps");
+            try{startActivity(direct);return;}catch(Exception ignored){}
+            open(new Intent(Intent.ACTION_VIEW,Uri.parse("geo:0,0?q="+Uri.encode(destination))));
+        }else if(!openPackage("com.google.android.apps.maps"))open(new Intent(Intent.ACTION_VIEW,Uri.parse("geo:0,0")));
+    }
+    private void setHome(){
+        EditText input=new EditText(this);input.setSingleLine(true);input.setHint("Home address or place");input.setText(pref.getString("home",""));
+        new AlertDialog.Builder(this).setTitle("Home destination").setMessage("Stored locally on this device. Set while parked.").setView(input).setNegativeButton("Cancel",null).setPositiveButton("Save",(d,w)->{pref.edit().putString("home",input.getText().toString().trim()).apply();message("Home destination saved");}).show();
+    }
+    private void goHome(){String home=pref.getString("home","");if(home.isEmpty())setHome();else maps(home);}
+    private boolean knownMoving(){return freshGps(5000)&&gps.hasSpeed()&&gps.getSpeed()>1.4f;}
+    private void youtube(){
+        if(knownMoving()){message("YouTube is for parked use only.");return;}
+        new AlertDialog.Builder(this).setTitle("Parked use only").setMessage("Open YouTube only when safely parked.").setNegativeButton("Cancel",null).setPositiveButton("Open",(d,w)->{if(!openPackage(YOUTUBE))message("YouTube not installed.");}).show();
+    }
+    private void files(){if(openPackage("com.google.android.documentsui")||openPackage("com.android.documentsui"))return;Intent i=new Intent(Intent.ACTION_OPEN_DOCUMENT);i.addCategory(Intent.CATEGORY_OPENABLE);i.setType("*/*");open(i);}
+    private void phone(){open(new Intent(Intent.ACTION_DIAL));}
+    private void apps(){
+        if(knownMoving()){message("Open all apps while parked.");return;}
+        Intent q=new Intent(Intent.ACTION_MAIN);q.addCategory(Intent.CATEGORY_LAUNCHER);ArrayList<ResolveInfo> all=new ArrayList<>();
+        for(ResolveInfo a:getPackageManager().queryIntentActivities(q,0))if(!a.activityInfo.packageName.equals(getPackageName()))all.add(a);
+        Collections.sort(all,(a,b)->a.loadLabel(getPackageManager()).toString().compareToIgnoreCase(b.loadLabel(getPackageManager()).toString()));
+        GridView grid=new GridView(this);grid.setNumColumns(4);grid.setVerticalSpacing(dp(12));grid.setHorizontalSpacing(dp(10));grid.setPadding(dp(10),dp(12),dp(10),dp(12));
+        grid.setAdapter(new BaseAdapter(){
+            public int getCount(){return all.size()+1;}public Object getItem(int i){return i==0?null:all.get(i-1);}public long getItemId(int i){return i;}
+            public View getView(int i,View old,android.view.ViewGroup parent){
+                LinearLayout item=old instanceof LinearLayout?(LinearLayout)old:new LinearLayout(MainActivity.this);
+                if(old==null){item.setOrientation(LinearLayout.VERTICAL);item.setGravity(Gravity.CENTER);item.setPadding(dp(4),dp(8),dp(4),dp(8));ImageView image=new ImageView(MainActivity.this);item.addView(image,new LinearLayout.LayoutParams(dp(44),dp(44)));TextView text=new TextView(MainActivity.this);text.setGravity(Gravity.CENTER);text.setMaxLines(2);text.setTextColor(WHITE);text.setTextSize(14);item.addView(text,new LinearLayout.LayoutParams(-1,dp(44)));}
+                ImageView image=(ImageView)item.getChildAt(0);TextView text=(TextView)item.getChildAt(1);
+                if(i==0){image.setImageResource(android.R.drawable.ic_menu_preferences);text.setText("Launcher settings");}else{ResolveInfo r=all.get(i-1);image.setImageDrawable(r.loadIcon(getPackageManager()));text.setText(r.loadLabel(getPackageManager()));}return item;
+            }
+        });
+        AlertDialog dialog=new AlertDialog.Builder(this).setTitle("All apps").setView(grid).setNegativeButton("Close",null).create();
+        grid.setOnItemClickListener((parent,v,i,id)->{dialog.dismiss();if(i==0){launcherSettings();return;}ResolveInfo r=all.get(i-1);if(r.activityInfo.packageName.equals(YOUTUBE)){youtube();return;}Intent in=new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER).setComponent(new ComponentName(r.activityInfo.packageName,r.activityInfo.name));open(in);});
+        dialog.show();if(dialog.getWindow()!=null)dialog.getWindow().setLayout(Math.min(getResources().getDisplayMetrics().widthPixels-dp(40),dp(860)),-2);
+    }
+    private int dp(int n){return Math.round(n*getResources().getDisplayMetrics().density);}
+    private void launcherSettings(){
+        String[] options={"Set home destination","Media source & access","GPS speed permission","Weather consent & refresh","Low-power animation: "+(pref.getBoolean("low_power",true)?"ON":"OFF"),"Startup video & welcome","Choose default Home app","System settings"};
+        new AlertDialog.Builder(this).setTitle("Triber Drive V2").setItems(options,(d,i)->{
+            switch(i){case 0:setHome();break;case 1:chooseSource();break;case 2:requestSpeed();break;case 3:weatherSettings();break;case 4:pref.edit().putBoolean("low_power",!pref.getBoolean("low_power",true)).apply();scheduleDraw();break;case 5:startupSettings();break;case 6:settings(Settings.ACTION_HOME_SETTINGS);break;case 7:settings(Settings.ACTION_SETTINGS);break;}
+        }).setNegativeButton("Close",null).show();
+    }
+    private void mediaSettings(){
+        new AlertDialog.Builder(this).setTitle("Media controls").setMessage("Android requires optional notification access to read active music sessions, including Metrolist and compatible YouTube sessions. Notification contents are not stored or transmitted. Grant access, then play music in your installed app.")
+            .setNegativeButton("Cancel",null).setPositiveButton("Open settings",(d,w)->settings(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)).show();
+    }
+    private void chooseSource(){
+        String[] choices={"Auto • active player","Metrolist","YouTube","YouTube Music","Enable media access","Open selected music app"};
+        new AlertDialog.Builder(this).setTitle("Media source").setItems(choices,(d,i)->{
+            if(i==4){mediaSettings();return;}if(i==5){openMusic();return;}source=new String[]{"Auto","Metrolist","YouTube","YouTube Music"}[i];pref.edit().putString("source",source).apply();refreshSessions();if(controller==null)openMusic();
+        }).setNegativeButton("Close",null).show();
+    }
+    private boolean matches(String pkg){
+        if("Auto".equals(source))return true;
+        if("Metrolist".equals(source))return pkg.equals(METRO)||pkg.equals(METRO+".debug");
+        if("YouTube".equals(source))return pkg.equals(YOUTUBE);
+        return pkg.equals(YTM);
+    }
+    private String friendly(String pkg){
+        if(pkg.startsWith(METRO))return "Metrolist";
+        if(pkg.equals(YOUTUBE))return "YouTube";if(pkg.equals(YTM))return "YouTube Music";
+        try{return getPackageManager().getApplicationLabel(getPackageManager().getApplicationInfo(pkg,0)).toString();}catch(Exception e){return "Media";}
+    }
+    private void openMusic(){
+        if(source.equals("YouTube")){youtube();return;}
+        if(source.equals("YouTube Music")){if(!openPackage(YTM))message("YouTube Music not installed.");return;}
+        if(openPackage(METRO)||openPackage(METRO+".debug"))return;
+        if(source.equals("Auto")&&openPackage(YTM))return;
+        message("Install or open your preferred music app.");
+    }
+    private void attachSessions(){
+        if(sessions==null)return;
+        ComponentName listener=new ComponentName(this,SessionAccessService.class);
+        try{sessions.addOnActiveSessionsChangedListener(sessionListener,listener,handler);sessionRegistered=true;mediaAccess=true;}catch(Exception e){sessionRegistered=false;mediaAccess=false;}
+        refreshSessions();
+    }
+    private void detachSessions(){
+        if(sessions!=null&&sessionRegistered){try{sessions.removeOnActiveSessionsChangedListener(sessionListener);}catch(Exception ignored){}sessionRegistered=false;}
+        bindController(null);
+    }
+    private void refreshSessions(){
+        if(sessions==null)return;
+        try{List<MediaController> list=sessions.getActiveSessions(new ComponentName(this,SessionAccessService.class));mediaAccess=true;selectSession(list);}
+        catch(Exception e){mediaAccess=false;bindController(null);}
+    }
+    private void selectSession(List<MediaController> list){
+        if(!visible)return;MediaController pick=null;
+        if(list!=null)for(MediaController m:list){if(!matches(m.getPackageName()))continue;if(pick==null)pick=m;PlaybackState s=m.getPlaybackState();if(s!=null&&s.getState()==PlaybackState.STATE_PLAYING){pick=m;break;}}
+        if(controller!=null&&pick!=null&&controller.getSessionToken().equals(pick.getSessionToken()))return;
+        bindController(pick);
+    }
+    private void bindController(MediaController m){
+        if(controller!=null){try{controller.unregisterCallback(mediaCallback);}catch(Exception ignored){}}
+        controller=m;playback=null;playing=false;duration=0;positionAtUpdate=0;albumArt=null;
+        if(m==null){sourceLabel=source.equals("Auto")?"Media source":source;title=mediaAccess?"No active media":"Connect your music";artist=mediaAccess?"Open selected player":"Tap play to enable media access";scheduleDraw();refresh();return;}
+        try{sourceLabel=friendly(m.getPackageName());m.registerCallback(mediaCallback,handler);applyMetadata(m.getMetadata());applyPlayback(m.getPlaybackState());}catch(Exception e){controller=null;}
+    }
+    private void applyMetadata(MediaMetadata m){
+        String t=m==null?null:m.getString(MediaMetadata.METADATA_KEY_TITLE),a=m==null?null:m.getString(MediaMetadata.METADATA_KEY_ARTIST);
+        title=t==null||t.isEmpty()?"Media":t;artist=a==null?"Media session":a;duration=m==null?0:Math.max(0,m.getLong(MediaMetadata.METADATA_KEY_DURATION));
+        albumArt=null;
+        if(m!=null){
+            Bitmap raw=m.getBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART);if(raw==null)raw=m.getBitmap(MediaMetadata.METADATA_KEY_ART);
+            if(raw==null)raw=m.getBitmap(MediaMetadata.METADATA_KEY_DISPLAY_ICON);
+            if(raw!=null){try{albumArt=Bitmap.createScaledBitmap(raw,160,160,true);}catch(Exception ignored){}}
+        }refresh();
+    }
+    private void applyPlayback(PlaybackState s){
+        playback=s;playing=s!=null&&s.getState()==PlaybackState.STATE_PLAYING;positionAtUpdate=s==null?0:Math.max(0,s.getPosition());positionUpdateElapsed=s==null?0:s.getLastPositionUpdateTime();playbackSpeed=s==null?0:s.getPlaybackSpeed();scheduleDraw();refresh();
+    }
+    private long position(){long pos=positionAtUpdate;if(playing&&positionUpdateElapsed>0)pos+=Math.max(0,Math.round((SystemClock.elapsedRealtime()-positionUpdateElapsed)*playbackSpeed));return duration>0?Math.min(pos,duration):pos;}
+    private void media(int command){
+        if(controller==null){if(!mediaAccess){mediaSettings();return;}openMusic();return;}
+        try{MediaController.TransportControls c=controller.getTransportControls();if(command==0){if(playing)c.pause();else c.play();}else if(command<0)c.skipToPrevious();else c.skipToNext();}catch(Exception e){message("Media action unavailable.");}
+    }
+    private void seek(float f){if(controller==null||duration<=0)return;try{controller.getTransportControls().seekTo((long)(Math.max(0,Math.min(1,f))*duration));}catch(Exception e){message("Seeking not supported");}}
+
+    private boolean hasGpsPermission(){return checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION)==PackageManager.PERMISSION_GRANTED||checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION)==PackageManager.PERMISSION_GRANTED;}
+    private void requestSpeed(){if(!hasGpsPermission())requestPermissions(new String[]{Manifest.permission.ACCESS_FINE_LOCATION,Manifest.permission.ACCESS_COARSE_LOCATION},LOC_REQUEST);else if(loc!=null&&!loc.isProviderEnabled(LocationManager.GPS_PROVIDER))settings(Settings.ACTION_LOCATION_SOURCE_SETTINGS);else subscribeLocation();}
+    private void subscribeLocation(){
+        if(locationSubscribed||loc==null||!hasGpsPermission())return;
+        try{if(loc.isProviderEnabled(LocationManager.GPS_PROVIDER)){loc.requestLocationUpdates(LocationManager.GPS_PROVIDER,2000,0,this);locationSubscribed=true;Location last=loc.getLastKnownLocation(LocationManager.GPS_PROVIDER);if(last!=null)gps=last;}}catch(Exception ignored){}
+        if(!locationSubscribed)try{if(loc.isProviderEnabled(LocationManager.NETWORK_PROVIDER)){loc.requestLocationUpdates(LocationManager.NETWORK_PROVIDER,10000,10,this);locationSubscribed=true;Location last=loc.getLastKnownLocation(LocationManager.NETWORK_PROVIDER);if(last!=null)gps=last;}}catch(Exception ignored){}
+        maybeWeather(false);
+    }
+    private void unsubscribeLocation(){if(loc!=null&&locationSubscribed){try{loc.removeUpdates(this);}catch(Exception ignored){}}locationSubscribed=false;}
+    @Override public void onRequestPermissionsResult(int req,String[] p,int[] results){super.onRequestPermissionsResult(req,p,results);if(visible&&(req==LOC_REQUEST||req==FUEL_LOC_REQUEST))subscribeLocation();if(req==FUEL_LOC_REQUEST){if(visible)handler.post(()->fuelForm());else pendingFuelForm=true;}}
+    @Override public void onLocationChanged(Location l){gps=l;refresh();maybeWeather(false);}
+    @Override public void onProviderEnabled(String p){if(visible)subscribeLocation();}
+    @Override public void onProviderDisabled(String p){gps=null;refresh();}
+    @Override public void onStatusChanged(String p,int s,Bundle b){}
+    private boolean freshGps(long ms){if(gps==null)return false;long age=(SystemClock.elapsedRealtimeNanos()-gps.getElapsedRealtimeNanos())/1000000;return age>=0&&age<=ms;}
+    private String speed(){return freshGps(6000)&&gps.hasSpeed()?String.valueOf(Math.round(gps.getSpeed()*3.6f)):"—";}
+
+    private void weatherSettings(){
+        String message=pref.getBoolean("weather_consent",false)?"Weather is enabled. Approximately rounded coordinates are sent to Open-Meteo only when the foreground cache needs refreshing.":"Enable weather? Approximate GPS coordinates (rounded to ~1 km) will be sent to Open-Meteo. Results are cached for 45 minutes. No background request.";
+        new AlertDialog.Builder(this).setTitle("Weather").setMessage(message).setNegativeButton("Close",null).setNeutralButton("Disable",(d,w)->{pref.edit().putBoolean("weather_consent",false).remove("weather_temp").remove("weather_time").apply();weatherTemp=null;weatherUpdated=0;refresh();}).setPositiveButton("Enable / refresh",(d,w)->{pref.edit().putBoolean("weather_consent",true).apply();if(!hasGpsPermission())requestSpeed();else maybeWeather(true);}).show();
+    }
+    private void maybeWeather(boolean force){
+        if(!visible||network.isShutdown()||!pref.getBoolean("weather_consent",false)||weatherBusy||!freshGps(120000))return;
+        long now=System.currentTimeMillis();if(!force&&(now-weatherUpdated<45*60000L||now-lastWeatherAttempt<10*60000L))return;
+        lastWeatherAttempt=now;weatherBusy=true;
+        final double lat=Math.round(gps.getLatitude()*100)/100.0,lon=Math.round(gps.getLongitude()*100)/100.0;
+        network.execute(()->{
+            Integer temp=null;HttpURLConnection connection=null;
+            try{
+                URL url=new URL(String.format(Locale.US,"https://api.open-meteo.com/v1/forecast?latitude=%.2f&longitude=%.2f&current=temperature_2m&temperature_unit=celsius",lat,lon));
+                connection=(HttpURLConnection)url.openConnection();connection.setConnectTimeout(7000);connection.setReadTimeout(7000);connection.setInstanceFollowRedirects(false);
+                try(InputStream in=connection.getInputStream();ByteArrayOutputStream buffer=new ByteArrayOutputStream()){
+                    byte[] b=new byte[2048];int n;while((n=in.read(b))!=-1){buffer.write(b,0,n);if(buffer.size()>65536)throw new IOException("response too large");}
+                    double value=new JSONObject(buffer.toString("UTF-8")).getJSONObject("current").getDouble("temperature_2m");if(value>=-100&&value<=100)temp=(int)Math.round(value);
+                }
+            }catch(Exception ignored){}finally{if(connection!=null)connection.disconnect();}
+            final Integer result=temp;handler.post(()->{weatherBusy=false;if(result!=null&&pref.getBoolean("weather_consent",false)){weatherTemp=result;weatherUpdated=System.currentTimeMillis();pref.edit().putInt("weather_temp",result).putLong("weather_time",weatherUpdated).apply();}refresh();});
+        });
+    }
+    private String weatherValue(){return weatherTemp==null||!pref.getBoolean("weather_consent",false)?"—":weatherTemp+"°";}
+    private String weatherCaption(){if(!pref.getBoolean("weather_consent",false))return "Tap to enable weather";if(weatherTemp==null)return "Waiting for weather";return System.currentTimeMillis()-weatherUpdated>2*3600000L?"Weather · cached / stale":"Weather · Open-Meteo";}
+
+    private void loadFuel(){if(io.isShutdown()||isDestroyed())return;io.execute(()->{try{FuelStore.Entry f=fuelStore.latest();FuelMath.Result m=fuelStore.mileage();handler.post(()->{lastFill=f;mileage=m;refresh();});}catch(Exception e){handler.post(()->message("Fuel history unavailable"));}});}
+    private EditText numberField(LinearLayout box,String hint,String initial){
+        EditText field=new EditText(this);field.setSingleLine(true);field.setHint(hint);field.setText(initial);field.setInputType(InputType.TYPE_CLASS_NUMBER|InputType.TYPE_NUMBER_FLAG_DECIMAL);box.addView(field,new LinearLayout.LayoutParams(-1,-2));return field;
+    }
+    private LinearLayout formBox(){LinearLayout box=new LinearLayout(this);box.setOrientation(LinearLayout.VERTICAL);box.setPadding(dp(20),dp(8),dp(20),dp(8));return box;}
+    private double read(EditText e){return Double.parseDouble(e.getText().toString().trim());}
+    private String num(double d,int precision){return String.format(Locale.US,"%."+precision+"f",d);}
+    private void fuelMenu(){if(knownMoving()){message("Fuel log can be edited while parked.");return;}new AlertDialog.Builder(this).setTitle("Fuel & mileage").setItems(new String[]{"Log new refill","Fuel history & mileage","Set reported fuel level","Export CSV to phone / share"},(d,i)->{switch(i){case 0:startFuel();break;case 1:history();break;case 2:manualGauge();break;case 3:export();break;}}).setNegativeButton("Close",null).show();}
+    private void startFuel(){if(knownMoving()){message("Log fuel while parked.");return;}if(!hasGpsPermission()){requestPermissions(new String[]{Manifest.permission.ACCESS_FINE_LOCATION,Manifest.permission.ACCESS_COARSE_LOCATION},FUEL_LOC_REQUEST);}else{subscribeLocation();fuelForm();}}
+    private void manualGauge(){
+        if(knownMoving()){message("Edit fuel level while parked.");return;}
+        LinearLayout b=formBox();EditText n=numberField(b,"Reported fuel level (0–100%)",pref.contains("fuel_percent")?String.valueOf(pref.getInt("fuel_percent",0)):"");
+        AlertDialog dialog=new AlertDialog.Builder(this).setTitle("Manual fuel level").setMessage("This does not read the vehicle sensor. The last manually entered value is labelled 'reported'.").setView(b).setNeutralButton("Clear",(d,w)->{pref.edit().remove("fuel_percent").apply();refresh();}).setNegativeButton("Cancel",null).setPositiveButton("Save",null).create();
+        dialog.setOnShowListener(v->dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(w->{try{double a=read(n);if(a<0||a>100||Double.isNaN(a))throw new IllegalArgumentException();pref.edit().putInt("fuel_percent",(int)Math.round(a)).apply();refresh();dialog.dismiss();}catch(Exception e){n.setError("Enter 0 to 100");}}));dialog.show();
+    }
+    private void fuelForm(){
+        if(isFinishing()||!visible||knownMoving())return;LinearLayout b=formBox();TextView info=new TextView(this);info.setText("Fill in the actual pump receipt and odometer. GPS coordinates are saved locally if a fresh fix is available. When no pump name is entered, the Android location-name service may use the network to look up a nearby address.");b.addView(info);
+        EditText litres=numberField(b,"Fuel filled (litres)",""),rupees=numberField(b,"Amount paid (₹)",""),odo=numberField(b,"Current odometer (km)",lastFill==null?"":num(lastFill.odometer,1));
+        EditText place=new EditText(this);place.setHint("Place / petrol pump name (optional)");place.setSingleLine(true);b.addView(place);TextView gpsHint=new TextView(this);gpsHint.setText("GPS: will attach a recent fix on Save if available");b.addView(gpsHint);
+        CheckBox full=new CheckBox(this);full.setText("Filled tank completely (full-to-full calculation)");b.addView(full);
+        ScrollView scroll=new ScrollView(this);scroll.addView(b);
+        AlertDialog dialog=new AlertDialog.Builder(this).setTitle("Log fuel refill").setView(scroll).setNegativeButton("Cancel",null).setPositiveButton("Save",null).create();
+        dialog.setOnShowListener(v->dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(w->{
+            FuelStore.Entry e=new FuelStore.Entry();try{e.litres=read(litres);e.rupees=read(rupees);e.odometer=read(odo);if(!FuelMath.valid(e.odometer,e.litres,e.rupees)||lastFill!=null&&e.odometer<lastFill.odometer)throw new IllegalArgumentException();}
+            catch(Exception ex){odo.setError("Check values and use a nondecreasing odometer");return;}
+            e.time=System.currentTimeMillis();e.full=full.isChecked();e.place=place.getText().toString().trim();
+            if(freshGps(120000)&&gps.hasAccuracy()&&gps.getAccuracy()<=200){e.lat=gps.getLatitude();e.lon=gps.getLongitude();}
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(false);
+            io.execute(()->{
+                try{long id=fuelStore.insert(e);handler.post(()->{if(!isFinishing())dialog.dismiss();message(e.lat==null?"Fuel saved · GPS unavailable":"Fuel saved with GPS");if(e.full)pref.edit().putInt("fuel_percent",100).apply();loadFuel();});
+                    if(e.lat!=null&&e.place.isEmpty()&&Geocoder.isPresent()&&!network.isShutdown())network.execute(()->{try{List<Address> list=new Geocoder(MainActivity.this,Locale.getDefault()).getFromLocation(e.lat,e.lon,1);if(list!=null&&!list.isEmpty()){String label=list.get(0).getAddressLine(0);if(label!=null&&!label.isEmpty()&&!io.isShutdown())io.execute(()->fuelStore.setPlace(id,label));}}catch(Exception ignored){}});
+                }catch(Exception ex){handler.post(()->{dialog.getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(true);message("Save failed. Check odometer and values.");});}
+            });
+        }));dialog.show();
+    }
+    private String entryLine(FuelStore.Entry e){String date=new SimpleDateFormat("dd MMM yyyy, HH:mm",Locale.getDefault()).format(new Date(e.time));return date+" · "+num(e.litres,2)+" L · ₹"+num(e.rupees,0)+(e.full?" · Full":" · Partial");}
+    private void history(){
+        if(knownMoving()){message("View history while parked.");return;}
+        io.execute(()->{List<FuelStore.Entry> entries=fuelStore.recent(200);FuelMath.Result m=fuelStore.mileage();handler.post(()->{
+            if(isFinishing()||!visible)return;
+            String[] labels=new String[entries.size()];for(int i=0;i<labels.length;i++)labels[i]=entryLine(entries.get(i));
+            String summary=m==null?"No mileage estimate yet. Mark two full tanks and log every refill in between.":num(m.kmPerLitre,1)+" km/L · "+num(m.distanceKm,1)+" km · "+num(m.litresConsumed,2)+" L consumed (full-to-full estimate) · ₹"+num(m.rupeesPerKm,2)+"/km";
+            LinearLayout body=formBox();TextView titleView=new TextView(this);titleView.setText(summary+(labels.length==0?"\nNo refills logged yet.":""));titleView.setPadding(0,0,0,dp(12));body.addView(titleView);ListView list=new ListView(this);list.setAdapter(new ArrayAdapter<>(this,android.R.layout.simple_list_item_1,labels));if(labels.length>0)body.addView(list,new LinearLayout.LayoutParams(-1,dp(240)));AlertDialog dlg=new AlertDialog.Builder(this).setTitle("Fuel history (latest 200)").setView(body).setPositiveButton("Export all CSV",(d,w)->export()).setNeutralButton("Log fill",(d,w)->startFuel()).setNegativeButton("Close",null).create();list.setOnItemClickListener((parent,v,i,id)->{dlg.dismiss();entryDetail(entries.get(i));});dlg.show();
+        });});
+    }
+    private void entryDetail(FuelStore.Entry e){
+        String location=e.place==null||e.place.isEmpty()?"":e.place;
+        if(e.lat!=null&&e.lon!=null)location+=(location.isEmpty()?"":"\n")+num(e.lat,6)+", "+num(e.lon,6);
+        AlertDialog.Builder b=new AlertDialog.Builder(this).setTitle("Refill details").setMessage(entryLine(e)+"\nOdometer: "+num(e.odometer,1)+" km\nLocation: "+(location.isEmpty()?"Not recorded":location))
+            .setNegativeButton("Close",null).setNeutralButton("Delete",(d,w)->new AlertDialog.Builder(this).setTitle("Delete this refill?").setMessage("Mileage will be recalculated.").setNegativeButton("Cancel",null).setPositiveButton("Delete",(a,z)->io.execute(()->{fuelStore.delete(e.id);handler.post(()->{loadFuel();history();});})).show());
+        if(e.lat!=null&&e.lon!=null)b.setPositiveButton("Map",(d,w)->open(new Intent(Intent.ACTION_VIEW,Uri.parse("geo:"+e.lat+","+e.lon+"?q="+e.lat+","+e.lon))));
+        b.show();
+    }
+    private void export(){if(knownMoving()){message("Export only while parked.");return;}Intent i=new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("text/csv").putExtra(Intent.EXTRA_TITLE,"Triber_Fuel_History.csv");try{startActivityForResult(i,CSV_REQUEST);}catch(Exception e){message("File export unavailable");}}
+    @Override protected void onActivityResult(int request,int result,Intent data){
+        super.onActivityResult(request,result,data);if(request!=CSV_REQUEST||result!=RESULT_OK||data==null||data.getData()==null)return;Uri uri=data.getData();
+        io.execute(()->{try(OutputStream stream=getContentResolver().openOutputStream(uri,"wt")){
+            if(stream==null)throw new IOException("No output");try(Writer writer=new OutputStreamWriter(stream,StandardCharsets.UTF_8)){writer.write('\uFEFF');fuelStore.exportCsv(writer);}
+            handler.post(()->{if(isFinishing())return;new AlertDialog.Builder(this).setTitle("Fuel history exported").setMessage("CSV saved to the location you selected. You can share it with your phone.").setNegativeButton("Done",null).setPositiveButton("Share CSV",(d,w)->{Intent share=new Intent(Intent.ACTION_SEND).setType("text/csv").putExtra(Intent.EXTRA_STREAM,uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);share.setClipData(ClipData.newRawUri("Fuel history",uri));open(Intent.createChooser(share,"Share fuel history"));}).show();});
+        }catch(Exception e){handler.post(()->message("CSV export failed"));}});
+    }
+    private void startupSettings(){
+        boolean enabled=pref.getBoolean("startup_video",false);String[] opts={"Launcher startup animation: "+(enabled?"ON":"OFF"),"Welcome voice: "+(pref.getInt("voice",0)==0?"Off":"Phrase "+pref.getInt("voice",0)),"Preview animation now"};
+        new AlertDialog.Builder(this).setTitle("Startup experience").setMessage("Optional in-launcher intro only, not firmware boot or ignition control. Actual ignition behavior must be tested on the head unit.").setItems(opts,(d,i)->{if(i==0){pref.edit().putBoolean("startup_video",!enabled).apply();message("Startup intro "+(!enabled?"enabled":"disabled"));}else if(i==1){new AlertDialog.Builder(this).setTitle("Welcome announcement (device TTS)").setSingleChoiceItems(announcements,pref.getInt("voice",0),(a,index)->{pref.edit().putInt("voice",index).apply();a.dismiss();}).setNegativeButton("Cancel",null).show();}else if(!knownMoving())showStartup();}).setNegativeButton("Close",null).show();
+    }
+    private void showStartup(){
+        if(previewing||root==null)return;previewing=true;root.hideForIntro(true);
+        splash=new VideoView(this);splash.setBackgroundColor(BG);root.addView(splash,new FrameLayout.LayoutParams(-1,-1));splash.setVideoURI(Uri.parse("android.resource://"+getPackageName()+"/"+R.raw.boot_animation));
+        splash.setOnCompletionListener(mp->stopStartup());splash.setOnErrorListener((mp,what,extra)->{stopStartup();return true;});
+        splash.setOnClickListener(v->stopStartup());splash.setOnPreparedListener(mp->{mp.setVolume(0,0);splash.start();speakWelcome();});splash.start();
+    }
+    private void speakWelcome(){
+        int which=pref.getInt("voice",0);if(which<1||which>=announcements.length)return;
+        if(tts!=null){tts.stop();tts.shutdown();}
+        tts=new TextToSpeech(this,status->{if(status==TextToSpeech.SUCCESS&&previewing&&tts!=null){tts.setLanguage(Locale.UK);boolean localVoice=false;try{java.util.Set<android.speech.tts.Voice> voices=tts.getVoices();if(voices!=null)for(android.speech.tts.Voice voice:voices){if(Locale.UK.getLanguage().equals(voice.getLocale().getLanguage())&&!voice.isNetworkConnectionRequired()){if(tts.setVoice(voice)==TextToSpeech.SUCCESS){localVoice=true;break;}}}}catch(Exception ignored){}if(!localVoice){message("Offline English welcome voice unavailable");return;}tts.setAudioAttributes(new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_ASSISTANCE_SONIFICATION).setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build());tts.speak(announcements[which],TextToSpeech.QUEUE_FLUSH,null,"triber-welcome");}});
+    }
+    private void stopStartup(){previewing=false;if(splash!=null){splash.stopPlayback();root.removeView(splash);splash=null;root.hideForIntro(false);}if(tts!=null)tts.stop();}
+    private String time(long ms){long s=Math.max(0,ms/1000);return String.format(Locale.US,"%d:%02d",s/60,s%60);}
+    /** Native touch targets over a cached, low-overhead Canvas dashboard. */
+    private final class Dashboard extends FrameLayout {
+        final Artwork art;final View vinyl;final ArrayList<Hotspot> spots=new ArrayList<>();
+        Dashboard(Context ctx){super(ctx);setBackgroundColor(BG);art=new Artwork(ctx);addView(art,new LayoutParams(-1,-1));vinyl=new View(ctx){@Override protected void onDraw(Canvas c){super.onDraw(c);art.drawRecordLayer(c,getWidth(),getHeight());}};addView(vinyl,new LayoutParams(1,1));buildSpots();}
+        private class Hotspot{View v;float x,y,w,h;Hotspot(View view,float a,float b,float c,float d){v=view;x=a;y=b;w=c;h=d;}}
+        private void spot(float x,float y,float w,float h,String label,Runnable click){
+            Button b=new Button(MainActivity.this);b.setText("");b.setContentDescription(label);b.setBackgroundColor(Color.TRANSPARENT);b.setPadding(0,0,0,0);b.setMinWidth(0);b.setMinHeight(0);b.setMinimumWidth(0);b.setMinimumHeight(0);b.setOnClickListener(v->click.run());spots.add(new Hotspot(b,x,y,w,h));addView(b,new LayoutParams(1,1));
+        }
+        void hideForIntro(boolean hide){art.setVisibility(hide?INVISIBLE:VISIBLE);vinyl.setVisibility(hide?INVISIBLE:VISIBLE);for(Hotspot h:spots)h.v.setVisibility(hide?INVISIBLE:VISIBLE);}
+        private void buildSpots(){
+            spot(24,516,352,122,"GPS speed, enable location",()->requestSpeed());spot(396,516,352,122,"Weather settings",()->weatherSettings());
+            spot(24,654,724,218,"Fuel and mileage options",()->fuelMenu());
+            spot(398,672,161,48,"Log fuel refill",()->startFuel());spot(573,672,151,48,"Fuel history",()->history());
+            spot(54,945,116,92,"Bluetooth",()->bluetooth());spot(190,945,116,92,"Wi-Fi",()->wifi());spot(326,945,116,92,"Brightness",()->brightness());spot(462,945,116,92,"Volume down",()->volume(AudioManager.ADJUST_LOWER));spot(598,945,116,92,"Volume up",()->volume(AudioManager.ADJUST_RAISE));
+            spot(800,50,286,80,"Navigate home",()->goHome());spots.get(spots.size()-1).v.setOnLongClickListener(v->{setHome();return true;});
+            spot(1717,45,71,80,"Wi-Fi settings",()->wifi());spot(1802,45,71,80,"Bluetooth settings",()->bluetooth());
+            spot(800,198,278,62,"Choose Metrolist or YouTube media source",()->chooseSource());spot(950,460,110,110,"Previous track",()->media(-1));spot(1600,460,110,110,"Next track",()->media(1));
+            spot(1273,710,114,80,"Play or pause",()->media(0));spot(1744,712,112,76,"Mute",()->mute());
+            View progress=new View(MainActivity.this);progress.setContentDescription("Music timeline");progress.setFocusable(true);progress.setOnTouchListener((v,event)->{if(event.getAction()==MotionEvent.ACTION_UP){seek(event.getX()/Math.max(1,v.getWidth()));v.performClick();}return true;});progress.setOnClickListener(v->{});spots.add(new Hotspot(progress,852,814,948,50));addView(progress,new LayoutParams(1,1));
+            spot(792,928,190,106,"Maps",()->maps(null));spot(1009,928,190,106,"YouTube (parked)",()->youtube());spot(1226,928,190,106,"All apps",()->apps());spots.get(spots.size()-1).v.setOnLongClickListener(v->{launcherSettings();return true;});spot(1443,928,190,106,"Files",()->files());spot(1660,928,190,106,"Phone",()->phone());
+        }
+        @Override protected void onSizeChanged(int w,int h,int oldw,int oldh){super.onSizeChanged(w,h,oldw,oldh);float scale=Math.min(w/W,h/H),dx=(w-W*scale)/2,dy=(h-H*scale)/2;LayoutParams vlp=new LayoutParams(Math.max(1,Math.round(475*scale)),Math.max(1,Math.round(407*scale)));vlp.leftMargin=Math.round(dx+1138*scale);vlp.topMargin=Math.round(dy+300*scale);vinyl.setLayoutParams(vlp);for(Hotspot p:spots){LayoutParams lp=new LayoutParams(Math.max(1,Math.round(p.w*scale)),Math.max(1,Math.round(p.h*scale)));lp.leftMargin=Math.round(dx+p.x*scale);lp.topMargin=Math.round(dy+p.y*scale);p.v.setLayoutParams(lp);}}
+    }
+    private final class Artwork extends View {
+        private final Paint p=new Paint(Paint.ANTI_ALIAS_FLAG|Paint.FILTER_BITMAP_FLAG);
+        private final Bitmap car=BitmapFactory.decodeResource(getResources(),R.drawable.triber);
+        private final Typeface normal=Typeface.create("sans-serif",Typeface.NORMAL),bold=Typeface.create("sans-serif",Typeface.BOLD);
+        private Canvas c;
+        private Bitmap glass,disc;
+        private final RectF fullRect=new RectF(0,0,W,H),carRect=new RectF(110,126,662,494),discRect=new RectF(1148,333,1512,697),albumRect=new RectF(1265,450,1395,580);
+        private final SimpleDateFormat clockFmt=new SimpleDateFormat("HH:mm",Locale.getDefault()),dateFmt=new SimpleDateFormat("EEE, d MMM",Locale.getDefault());
+        private long clockMinute=-1,displayedSecond=-1,displayedDuration=-1;
+        private String clockText="",dateText="",positionText="0:00",durationText="—";
+        Artwork(Context ctx){super(ctx);setLayerType(View.LAYER_TYPE_NONE,null);makeGlass();makeDisc();}
+        private void rect(float x,float y,float w,float h,float r,int fill,int border){p.setStyle(Paint.Style.FILL);p.setColor(fill);if(fill!=0)c.drawRoundRect(x,y,x+w,y+h,r,r,p);if(border!=0){p.setStyle(Paint.Style.STROKE);p.setStrokeWidth(1.6f);p.setColor(border);c.drawRoundRect(x,y,x+w,y+h,r,r,p);p.setStyle(Paint.Style.FILL);}}
+        private void txt(String s,float x,float y,float size,int color,boolean strong,Paint.Align align){p.setTypeface(strong?bold:normal);p.setTextSize(size);p.setStyle(Paint.Style.FILL);p.setColor(color);p.setTextAlign(align);c.drawText(s,x,y-(p.ascent()+p.descent())/2,p);}
+        private void txt(String s,float x,float y,float size,int color,boolean strong){txt(s,x,y,size,color,strong,Paint.Align.LEFT);}
+        private void center(String s,float x,float y,float size,int color,boolean bold){txt(s,x,y,size,color,bold,Paint.Align.CENTER);}
+        private String trim(String s,int count){return s.length()>count?s.substring(0,count-1)+"…":s;}
+        private void circle(float x,float y,float radius,int fill,int stroke,float width){p.setStyle(Paint.Style.FILL);p.setColor(fill);if(fill!=0)c.drawCircle(x,y,radius,p);if(stroke!=0){p.setStyle(Paint.Style.STROKE);p.setStrokeWidth(width);p.setColor(stroke);c.drawCircle(x,y,radius,p);p.setStyle(Paint.Style.FILL);}}
+        private void path(int color,float width,boolean close,boolean fill,float... xy){Path path=new Path();path.moveTo(xy[0],xy[1]);for(int i=2;i<xy.length;i+=2)path.lineTo(xy[i],xy[i+1]);if(close)path.close();p.setColor(color);p.setStrokeWidth(width);p.setStrokeCap(Paint.Cap.ROUND);p.setStrokeJoin(Paint.Join.ROUND);p.setStyle(fill?Paint.Style.FILL:Paint.Style.STROKE);c.drawPath(path,p);p.setStyle(Paint.Style.FILL);}
+        private void icon(String type,float x,float y,float size,int col){
+            c.save();c.translate(x,y);c.scale(size/24,size/24);p.setStrokeWidth(1.65f);
+            switch(type){
+                case "home":path(col,1.65f,false,false,3,11,12,3,21,11);path(col,1.65f,false,false,5,10,5,21,10,21,10,15,14,15,14,21,19,21,19,10);break;
+                case "play":path(col,1.5f,true,true,8,4,20,12,8,20);break;
+                case "pause":path(col,4,false,false,8,5,8,19);path(col,4,false,false,16,5,16,19);break;
+                case "prev":path(col,1,true,true,17,5,7,12,17,19);path(col,1.8f,false,false,5,5,5,19);break;
+                case "next":path(col,1,true,true,7,5,17,12,7,19);path(col,1.8f,false,false,19,5,19,19);break;
+                case "apps":for(int i=0;i<3;i++)for(int j=0;j<3;j++)circle(5+i*7,5+j*7,1.5f,col,0,1);break;
+                case "bt":path(col,1.65f,false,false,7,6,17,16,12,21,12,3,17,8,7,18);break;
+                case "wifi":p.setColor(col);p.setStyle(Paint.Style.STROKE);p.setStrokeWidth(1.7f);for(int r=5;r<=15;r+=5)c.drawArc(12-r,18-r,12+r,18+r,225,90,false,p);p.setStyle(Paint.Style.FILL);circle(12,19,1.4f,col,0,1);break;
+                case "sun":circle(12,12,4,0,col,1.65f);for(int i=0;i<8;i++){double a=i*Math.PI/4;path(col,1.6f,false,false,12+7*(float)Math.cos(a),12+7*(float)Math.sin(a),12+10*(float)Math.cos(a),12+10*(float)Math.sin(a));}break;
+                case "vol":case "minus":case "plus":case "mute":path(col,1.65f,true,false,3,9,7,9,12,5,12,19,7,15,3,15);if(type.equals("mute")){path(col,1.65f,false,false,16,9,22,15);path(col,1.65f,false,false,22,9,16,15);}else{path(col,1.65f,false,false,16,12,22,12);if(type.equals("plus"))path(col,1.65f,false,false,19,9,19,15);}break;
+                case "pin":path(col,1.6f,true,false,12,22,5,13,5,7,9,3,15,3,19,7,19,13);circle(12,9,3,0,col,1.5f);break;
+                case "youtube":rect(2,5,20,14,3,0,col);path(col,1,true,true,10,9,16,12,10,15);break;
+                case "files":path(col,1.65f,true,false,2,6,9,6,11,9,22,9,22,20,2,20);break;
+                case "phone":path(col,1.6f,true,false,6,3,3,6,5,12,12,19,18,21,21,18,16,14,13,16,8,11,10,8);break;
+                case "fuel":path(col,1.5f,true,false,4,3,14,3,14,21,4,21);path(col,1.5f,false,false,2,21,16,21);path(col,1.5f,true,false,6,6,12,6,12,11,6,11);path(col,1.5f,false,false,14,14,17,14,17,18,19,20,21,18,21,8,18,5);break;
+                case "speed":p.setStyle(Paint.Style.STROKE);p.setStrokeWidth(1.65f);p.setColor(col);c.drawArc(3,4,21,22,180,180,false,p);p.setStyle(Paint.Style.FILL);path(col,1.65f,false,false,3,13,3,19,21,19,21,13);path(col,1.65f,false,false,12,15,17,10);break;
+                case "cloud":circle(9,12,5,0,col,1.5f);circle(15,13,6,0,col,1.5f);path(col,1.5f,false,false,4,18,20,18);break;
+                case "music":path(col,1.8f,false,false,8,17,8,5,20,3,20,15);circle(5.5f,18,3,col,0,1);circle(17.5f,16,3,col,0,1);break;
+            }
+            c.restore();
+        }
+        // The glass effect is precomposed once at 960x540 (about 2 MiB).
+        // No real-time blur, wallpaper capture, shaders allocated per frame, or WebView.
+        private void makeGlass(){
+            try{glass=Bitmap.createBitmap(960,540,Bitmap.Config.ARGB_8888);c=new Canvas(glass);c.scale(.5f,.5f);c.drawColor(BG);
+                p.setStyle(Paint.Style.FILL);p.setShader(new LinearGradient(0,0,W,H,new int[]{0xff202d36,0xff10151b,0xff35291d},null,Shader.TileMode.CLAMP));c.drawRect(0,0,W,H,p);p.setShader(null);
+                p.setShader(new RadialGradient(600,80,750,new int[]{0xff514534,0x00302818},null,Shader.TileMode.CLAMP));c.drawRect(0,0,W,H,p);p.setShader(null);
+                rect(24,24,724,474,26,PANEL,BORDER);rect(24,516,352,122,26,PANEL,BORDER);rect(396,516,352,122,26,PANEL,BORDER);rect(24,654,724,218,26,PANEL,BORDER);rect(24,889,724,167,26,PANEL,BORDER);
+                rect(768,24,1128,132,26,PANEL,BORDER);rect(768,174,1128,706,26,PANEL,BORDER);rect(768,906,1128,150,26,PANEL,BORDER);
+            }catch(OutOfMemoryError e){glass=null;}finally{c=null;p.setShader(null);}
+        }
+        private void makeDisc(){
+            try{disc=Bitmap.createBitmap(368,368,Bitmap.Config.ARGB_8888);c=new Canvas(disc);circle(184,184,182,0xff080b0e,0xff72787c,2);p.setStyle(Paint.Style.FILL);p.setShader(new LinearGradient(0,0,368,368,new int[]{0xff090b0e,0xff343b40,0xff0b0d0e,0xff272e33},null,Shader.TileMode.CLAMP));c.drawCircle(184,184,179,p);p.setShader(null);for(int r=174;r>64;r-=4)circle(184,184,r,0,r%3==0?0xff4a5055:0xff292f32,1.2f);circle(184,184,66,0xffbc8749,0xffffdca1,2);}
+            catch(OutOfMemoryError e){disc=null;}finally{c=null;p.setShader(null);}
+        }
+        private void quick(float x,String ic,String label,boolean highlighted){rect(x,945,116,92,18,highlighted?0xff33302c:PANEL2,highlighted?0xffa47f43:BORDER);icon(ic,x+38,958,40,highlighted?GOLD:MUTED);center(label,x+58,1018,19,highlighted?GOLD:MUTED,false);}
+        private void dock(float x,String ic,String label,boolean highlighted){rect(x,928,190,106,20,highlighted?0xff393027:PANEL2,highlighted?0xffa47f43:BORDER);icon(ic,x+74,942,42,highlighted?GOLD:WHITE);center(label,x+95,1011,24,highlighted?GOLD:WHITE,false);}
+        private void line(float x,float y,float x2,float y2){p.setStyle(Paint.Style.STROKE);p.setStrokeWidth(1.7f);p.setColor(0xff747c82);c.drawLine(x,y,x2,y2,p);p.setStyle(Paint.Style.FILL);}
+        private String fitted(String value,float size,float width,boolean strong){p.setTypeface(strong?bold:normal);p.setTextSize(size);if(p.measureText(value)<=width)return value;int end=p.breakText(value,true,width-p.measureText("…"),null);return value.substring(0,Math.max(0,end))+"…";}
+        private void drawPanelsFallback(){rect(24,24,724,474,26,PANEL2,BORDER);rect(24,516,352,122,26,PANEL2,BORDER);rect(396,516,352,122,26,PANEL2,BORDER);rect(24,654,724,218,26,PANEL2,BORDER);rect(24,889,724,167,26,PANEL2,BORDER);rect(768,24,1128,132,26,PANEL2,BORDER);rect(768,174,1128,706,26,PANEL2,BORDER);rect(768,906,1128,150,26,PANEL2,BORDER);}
+        void drawRecordLayer(Canvas cv,int w,int h){if(w<=1||h<=1)return;c=cv;c.save();c.scale(w/475f,h/407f);c.translate(-1138,-300);
+            long pos=position();c.save();c.rotate((pos%6000)*.06f,1330,515);
+            if(disc!=null){p.setColor(Color.WHITE);p.setStyle(Paint.Style.FILL);c.drawBitmap(disc,null,discRect,p);}else{circle(1330,515,182,0xff171b20,0xff7b8186,2);circle(1330,515,65,0xffbc8749,GOLD,2);}
+            if(albumArt!=null){Path clip=new Path();clip.addCircle(1330,515,64,Path.Direction.CW);c.save();c.clipPath(clip);p.setColor(Color.WHITE);p.setStyle(Paint.Style.FILL);c.drawBitmap(albumArt,null,albumRect,p);c.restore();circle(1330,515,65,0,GOLD,2);}else{icon("music",1309,489,42,0xff231d13);circle(1330,515,4,BG,0,1);}
+            c.restore();circle(1570,334,26,0xff30383e,0xff8b959e,2);circle(1570,334,10,0xffa3adb6,0,1);path(0xff89929b,12,false,false,1570,334,1496,408,1445,470);path(0xffe2e4e6,5,false,false,1570,334,1496,408,1445,470);rect(1434,461,22,32,4,0xff30363c,0xff9199a2);
+            c.restore();
+        }
+        @Override protected void onDraw(Canvas cv){
+            super.onDraw(cv);c=cv;cv.drawColor(BG);float scale=Math.min(getWidth()/W,getHeight()/H);if(scale<=0)return;c.save();c.translate((getWidth()-W*scale)/2,(getHeight()-H*scale)/2);c.scale(scale,scale);
+            p.setStyle(Paint.Style.FILL);p.setColor(Color.WHITE);if(glass!=null)c.drawBitmap(glass,null,fullRect,p);else drawPanelsFallback();
+            txt("TRIBER",58,68,39,WHITE,true);txt("2026 · Renault",60,108,25,MUTED,false);
+            if(car!=null){p.setStyle(Paint.Style.FILL);p.setColor(Color.WHITE);c.drawBitmap(car,null,carRect,p);}
+            icon("speed",48,549,44,MUTED);txt(speed(),112,567,55,WHITE,true);txt("km/h",210,578,23,MUTED,false);txt("GPS speed · approx.",48,615,21,MUTED,false);
+            icon("cloud",420,549,45,GOLD);txt(weatherValue(),481,567,51,WHITE,true);txt(fitted(weatherCaption(),19,300,false),420,615,19,MUTED,false);
+            icon("fuel",49,672,39,MUTED);txt("Fuel & mileage",100,696,29,WHITE,true);
+            rect(398,672,161,48,14,0xff33302c,0xff9b8051);center("Log fill +",478,696,22,WHITE,true);rect(573,672,151,48,14,PANEL2,BORDER);center("History",648,696,22,WHITE,false);
+            txt("Fuel level",60,748,23,MUTED,false);String gauge=pref.contains("fuel_percent")?pref.getInt("fuel_percent",0)+"%":"—";txt(gauge,60,792,38,WHITE,true);
+            rect(174,785,243,11,5,0xff424b53,0);if(pref.contains("fuel_percent"))rect(174,785,243*pref.getInt("fuel_percent",0)/100f,11,5,GOLD,0);
+            line(442,743,442,815);txt("Mileage (full-to-full)",466,747,21,MUTED,false);txt(mileage==null?"—":num(mileage.kmPerLitre,1)+" km/L",466,790,35,WHITE,true);
+            String fill=lastFill==null?"Last fill: none recorded":"Last fill: "+num(lastFill.litres,2)+" L · ₹"+num(lastFill.rupees,0);
+            txt(fill,60,846,23,MUTED,false);if(pref.contains("fuel_percent"))txt("Last reported",716,846,18,MUTED,false,Paint.Align.RIGHT);
+            txt("Quick controls",56,914,22,MUTED,false);quick(54,"bt","Bluetooth",false);quick(190,"wifi","Wi-Fi",false);quick(326,"sun","Display",true);quick(462,"minus","Volume −",false);quick(598,"plus","Volume +",false);
+            rect(800,50,286,80,20,0xff383127,0xffb08c50);icon("home",824,67,48,GOLD);txt("Go home",888,91,31,WHITE,true);
+            line(1122,60,1122,119);long minute=System.currentTimeMillis()/60000;if(clockMinute!=minute){clockMinute=minute;Date now=new Date();clockText=clockFmt.format(now);dateText=dateFmt.format(now);}
+            txt(clockText,1162,90,60,WHITE,true);txt(fitted(dateText,31,275,false),1403,90,31,WHITE,false);line(1692,60,1692,119);icon("wifi",1734,67,40,GOLD);icon("bt",1820,67,38,GOLD);
+            rect(800,198,278,62,22,0xff30373c,BORDER);icon("music",821,210,38,GOLD);txt(fitted(sourceLabel,27,169,true),872,229,27,WHITE,true);path(MUTED,2.5f,false,false,1050,223,1061,234,1072,223);
+            txt(fitted(title,46,1040,true),800,294,46,WHITE,true);txt(fitted(artist,27,1040,false),802,340,27,MUTED,false);
+            long pos=position();
+            rect(950,460,110,110,55,PANEL2,BORDER);icon("prev",981,493,48,WHITE);rect(1600,460,110,110,55,PANEL2,BORDER);icon("next",1631,493,48,WHITE);
+            rect(1273,710,114,80,40,GOLD,0);icon(playing?"pause":"play",1311,732,38,0xff18130a);
+            boolean muted=false;try{muted=audio.isStreamMute(AudioManager.STREAM_MUSIC);}catch(Exception ignored){}rect(1744,712,112,76,18,PANEL2,BORDER);icon(muted?"mute":"vol",1780,729,40,muted?GOLD:MUTED);
+            if(pos/1000!=displayedSecond){displayedSecond=pos/1000;positionText=time(pos);}if(duration!=displayedDuration){displayedDuration=duration;durationText=duration>0?time(duration):"—";}
+            txt(positionText,800,819,22,MUTED,false);txt(durationText,1860,819,22,MUTED,false,Paint.Align.RIGHT);rect(852,839,948,8,4,0xff52595f,0);if(duration>0){float done=948*Math.min(1f,(float)pos/duration);if(done>0)rect(852,839,done,8,4,GOLD,0);circle(852+done,843,8,GOLD,0,1);}
+            dock(792,"pin","Maps",false);dock(1009,"youtube","YouTube",false);dock(1226,"apps","Apps",true);dock(1443,"files","Files",false);dock(1660,"phone","Phone",false);
+            c.restore();
+        }
+    }
+}

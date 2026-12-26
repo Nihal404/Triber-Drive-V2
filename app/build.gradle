@@ -1,0 +1,37 @@
+plugins { id 'com.android.application' }
+android {
+    namespace 'com.nihal.triberdrive'
+    compileSdk 35
+    defaultConfig {
+        applicationId 'com.nihal.triberdrive.v2'
+        minSdk 23
+        targetSdk 34
+        versionCode 2
+        versionName '2.0.0'
+    }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_1_8
+        targetCompatibility JavaVersion.VERSION_1_8
+    }
+    buildTypes {
+        release {
+            minifyEnabled true
+            shrinkResources true
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+        }
+    }
+}
+// Strict decimal 20 MB ceiling on built APK artifacts, not a prediction.
+['Debug','Release'].each { v ->
+    tasks.register("verify${v}ApkSize") {
+        dependsOn("assemble${v}")
+        doLast {
+            def files = fileTree("${buildDir}/outputs/apk/${v.toLowerCase()}") { include '**/*.apk' }.files
+            if (files.isEmpty()) throw new GradleException("No APK generated")
+            files.each { apk ->
+                println("APK: ${apk.name} = ${apk.length()} bytes")
+                if(apk.length() >= 20_000_000L) throw new GradleException("APK is at or above 20 MB")
+            }
+        }
+    }
+}

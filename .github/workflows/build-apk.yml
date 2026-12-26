@@ -38,11 +38,12 @@ jobs:
           set -e
           test -n "$ANDROID_HOME"
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-35" "build-tools;34.0.0"
-      - name: Test fuel accounting
+      - name: Test fuel accounting and welcome cooldown
         run: |
           mkdir -p /tmp/fuel-test
-          javac -d /tmp/fuel-test app/src/main/java/com/nihal/triberdrive/FuelMath.java tests/FuelMathTest.java
+          javac -d /tmp/fuel-test app/src/main/java/com/nihal/triberdrive/FuelMath.java tests/FuelMathTest.java app/src/main/java/com/nihal/triberdrive/WelcomeCooldown.java tests/WelcomeCooldownTest.java
           java -cp /tmp/fuel-test FuelMathTest
+          java -cp /tmp/fuel-test WelcomeCooldownTest
       - name: Assemble and check 20 MB limit
         run: gradle --no-daemon --stacktrace :app:verifyDebugApkSize
       - name: Verify APK signature and checksum

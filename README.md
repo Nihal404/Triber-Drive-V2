@@ -37,7 +37,9 @@ V1 is unchanged. V2 is a separate installable package ID (com.nihal.triberdrive.
 ### Weather / settings / boot experience
 - Weather is opt-in: enable from tile or settings. Approximate lat/lon rounded to two decimal places sent over HTTPS to Open-Meteo only during foreground refresh; no background location sharing. Cached result refresh target 45 min; stale label when >2 hours. No fake weather/fuel/media data in actual app.
 - Home shortcut uses a locally stored destination; tap to set, long-press to edit. Map/file/phone shortcuts use Android intents; OEM radio/Bluetooth/CAN integrations depend on specific firmware. Wi-Fi/Bluetooth tiles open native settings; no restricted toggle bypass. Launcher-window brightness, music volume and mute.
-- Optional in-launcher boot video (existing 6-second silent MP4, 77 KiB) at first process start and preview in settings. Default OFF; no firmware changes. Optional device offline English text-to-speech with both shortlisted Captain Nihal phrases, default OFF. Device must have an installed offline English TTS voice. This is not a verified ignition-linked customization; vendor boot/import and suspend/resume need hardware testing.
+- Independent startup animation and welcome-voice toggles (default OFF for a new install). Silent intro at first process start; manual preview is independent. Welcome audio sources: two optional offline English TTS phrases or a locally imported compatible audio file up to 5 MiB/30 seconds. User voice is not bundled. Automatic welcome cooldown defaults to 10 minutes, adjustable to 0/1/3/5/10/15/20/30/60 minutes; last automatic playback timestamp is persisted, monotonic time on the same identified boot and wall time across reboots. Explicit manual preview does not affect the automatic cooldown. This is not a verified ignition-linked customization; vendor boot/import and suspend/resume need hardware testing.
+- Screen curtain: long-press clock or Display, or activate in launcher settings while parked. Black screen or user-selected photo, imported locally as a downsampled JPEG (max edge approximately 1280 pixels), fit center. Static in-app cover, tap or Back to close, closes when launcher pauses or GPS reports movement; no audio pause command, screen-off action or persistent overlay. Dashboard redraw and weather refresh stop while active. Background playback depends on the media app.
+- Phone mirroring: launcher settings allow choosing and opening an installed compatible receiver app; likely receiver labels are prioritized, not guaranteed. Parked-use confirmation and known-motion check. No built-in wireless receiver or protected video bypass; hardware compatibility and receiver app support are required.
 - YouTube opens only after a parked-use reminder and is blocked when recent GPS indicates motion; no video safety lockout bypass. App drawer/fuel editing blocked on known movement. GPS cannot establish that a stationary vehicle is safely parked, so use only when parked.
 
 ## Head unit onboarding
@@ -54,6 +56,6 @@ V1 is unchanged. V2 is a separate installable package ID (com.nihal.triberdrive.
 
 ## Contents
 - app/src/main and Gradle scripts: native code/resources.
-- tests/FuelMathTest.java: pure Java test for full-to-full logic and validation.
+- tests/FuelMathTest.java and tests/WelcomeCooldownTest.java: pure Java tests for fuel accounting and welcome cooldown.
 - Original V2 source archive contains the approved design and original boot video reference.
 - handoff/inspect-device.ps1: read-only ADB audit.

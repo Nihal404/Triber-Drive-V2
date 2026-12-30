@@ -1,8 +1,8 @@
-name: Build Triber Drive V2 APK
+name: Build Triber Drive V2 Lite APK
 on:
   workflow_dispatch:
   push:
-    branches: [main]
+    branches: [lite-test]
     paths:
       - 'app/**'
       - 'tests/**'
@@ -50,15 +50,17 @@ jobs:
         shell: bash
         run: |
           mkdir -p deliverable
-          cp app/build/outputs/apk/debug/app-debug.apk deliverable/Triber_Drive_V2-debug.apk
-          "$ANDROID_HOME/build-tools/34.0.0/apksigner" verify --print-certs deliverable/Triber_Drive_V2-debug.apk
+          cp app/build/outputs/apk/debug/app-debug.apk deliverable/Triber_Drive_V2_Lite-debug.apk
+          "$ANDROID_HOME/build-tools/34.0.0/apksigner" verify --print-certs deliverable/Triber_Drive_V2_Lite-debug.apk
+          "$ANDROID_HOME/build-tools/34.0.0/aapt" dump xmltree deliverable/Triber_Drive_V2_Lite-debug.apk AndroidManifest.xml > /tmp/lite-manifest.txt
+          if grep -q "BIND_NOTIFICATION_LISTENER_SERVICE" /tmp/lite-manifest.txt; then echo "Unexpected notification listener"; exit 1; fi
           cd deliverable
-          sha256sum Triber_Drive_V2-debug.apk > SHA256.txt
-          wc -c Triber_Drive_V2-debug.apk
+          sha256sum Triber_Drive_V2_Lite-debug.apk > SHA256.txt
+          wc -c Triber_Drive_V2_Lite-debug.apk
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: Triber-Drive-V2-APK
+          name: Triber-Drive-V2-Lite-APK
           path: deliverable/
           if-no-files-found: error
           retention-days: 14

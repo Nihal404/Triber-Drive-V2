@@ -59,3 +59,9 @@ V1 is unchanged. V2 is a separate installable package ID (com.nihal.triberdrive.
 - tests/FuelMathTest.java and tests/WelcomeCooldownTest.java: pure Java tests for fuel accounting and welcome cooldown.
 - Original V2 source archive contains the approved design and original boot video reference.
 - handoff/inspect-device.ps1: read-only ADB audit.
+
+## V2.1.1 dashboard touch correction
+
+The v2.1.0 Appetize functional report observed correct rendering but no visible response to dashboard taps. A plausible shared cause was discovered: the native transparent controls were initially measured at 1 × 1 px and resized from the size-change callback during layout. This release now measures each control at its actual scaled size before placing it, and handles letterboxing and overlay placement explicitly. A subtle pressed state and debug-only `TriberTouch` messages help diagnose touch delivery and callback execution. These corrections preserve the canvas design.
+
+Local pure-Java geometry regression checks passed for six viewport sizes; the Android build, manual emulator workflow and head-unit behavior still require verification. The build workflow now runs the geometry checks. For real virtual-device input, run the manual **Dashboard touch smoke (Android 11)** GitHub Actions workflow on this branch. It builds a test APK, boots a dedicated emulator, grants runtime permissions only on that disposable emulator, checks actual accessible bounds against the dashboard's intended coordinates, taps six controls and verifies visible dialogs. This is a smoke test, not a full media/vehicle/network test or a guarantee of 1 GB performance. Alternatively use `python3 tests/smoke_dashboard.py --package <applicationId>` on a dedicated emulator with the APK installed and location permission enabled. Do not use it on a production device or while driving. To inspect just touch logs locally: `adb logcat -d -s TriberTouch:D '*:S'`.

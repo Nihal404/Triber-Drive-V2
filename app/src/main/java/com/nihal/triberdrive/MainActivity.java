@@ -35,7 +35,7 @@ import java.util.concurrent.*;
 
 public final class MainActivity extends Activity implements LocationListener {
     private static final int LOC_REQUEST=501,FUEL_LOC_REQUEST=502,CSV_REQUEST=503,CURTAIN_PHOTO_REQUEST=504,WELCOME_AUDIO_REQUEST=505;
-    private static final float W=1920f,H=1080f;
+    private static final float W=DashboardGeometry.W,H=DashboardGeometry.H;
     private static final int BG=0xff080a0c,PANEL=0xc923292e,PANEL2=0xff242b31,BORDER=0xff626b73,WHITE=0xfffafafa,MUTED=0xffb8bfc5,DIM=0xff929da6,GOLD=0xffffc46a;
     private static final String METRO="com.metrolist.music",YOUTUBE="com.google.android.youtube",YTM="com.google.android.apps.youtube.music";
     private final Handler handler=new Handler(Looper.getMainLooper());
@@ -543,7 +543,7 @@ public final class MainActivity extends Activity implements LocationListener {
         Dashboard(Context ctx){super(ctx);setBackgroundColor(BG);art=new Artwork(ctx);addView(art,new LayoutParams(-1,-1));vinyl=new View(ctx){@Override protected void onDraw(Canvas c){super.onDraw(c);art.drawRecordLayer(c,getWidth(),getHeight());}};addView(vinyl,new LayoutParams(1,1));buildSpots();}
         private class Hotspot{View v;float x,y,w,h;Hotspot(View view,float a,float b,float c,float d){v=view;x=a;y=b;w=c;h=d;}}
         private void spot(float x,float y,float w,float h,String label,Runnable click){
-            Button b=new Button(MainActivity.this);b.setText("");b.setContentDescription(label);b.setBackgroundColor(Color.TRANSPARENT);b.setPadding(0,0,0,0);b.setMinWidth(0);b.setMinHeight(0);b.setMinimumWidth(0);b.setMinimumHeight(0);b.setOnClickListener(v->click.run());spots.add(new Hotspot(b,x,y,w,h));addView(b,new LayoutParams(1,1));
+            Button b=new Button(MainActivity.this);b.setText("");b.setContentDescription(label);android.graphics.drawable.StateListDrawable feedback=new android.graphics.drawable.StateListDrawable();feedback.addState(new int[]{android.R.attr.state_pressed},new android.graphics.drawable.ColorDrawable(0x22FFFFFF));feedback.addState(new int[]{},new android.graphics.drawable.ColorDrawable(Color.TRANSPARENT));b.setBackground(feedback);b.setStateListAnimator(null);b.setElevation(0);b.setPadding(0,0,0,0);b.setMinWidth(0);b.setMinHeight(0);b.setMinimumWidth(0);b.setMinimumHeight(0);b.setOnClickListener(v->{if(debugTouch)android.util.Log.d("TriberTouch","clicked "+label);click.run();});spots.add(new Hotspot(b,x,y,w,h));addView(b,new LayoutParams(1,1));
         }
         void hideForIntro(boolean hide){art.setVisibility(hide?INVISIBLE:VISIBLE);vinyl.setVisibility(hide?INVISIBLE:VISIBLE);for(Hotspot h:spots)h.v.setVisibility(hide?INVISIBLE:VISIBLE);}
         private void buildSpots(){
@@ -559,7 +559,43 @@ public final class MainActivity extends Activity implements LocationListener {
             View progress=new View(MainActivity.this);progress.setContentDescription("Music timeline");progress.setFocusable(true);progress.setOnTouchListener((v,event)->{if(event.getAction()==MotionEvent.ACTION_UP){seek(event.getX()/Math.max(1,v.getWidth()));v.performClick();}return true;});progress.setOnClickListener(v->{});spots.add(new Hotspot(progress,852,814,948,50));addView(progress,new LayoutParams(1,1));
             spot(792,928,190,106,"Maps",()->maps(null));spot(1009,928,190,106,"YouTube (parked)",()->youtube());spot(1226,928,190,106,"All apps",()->apps());spots.get(spots.size()-1).v.setOnLongClickListener(v->{launcherSettings();return true;});spot(1443,928,190,106,"Files",()->files());spot(1660,928,190,106,"Phone",()->phone());
         }
-        @Override protected void onSizeChanged(int w,int h,int oldw,int oldh){super.onSizeChanged(w,h,oldw,oldh);float scale=Math.min(w/W,h/H),dx=(w-W*scale)/2,dy=(h-H*scale)/2;LayoutParams vlp=new LayoutParams(Math.max(1,Math.round(475*scale)),Math.max(1,Math.round(407*scale)));vlp.leftMargin=Math.round(dx+1138*scale);vlp.topMargin=Math.round(dy+300*scale);vinyl.setLayoutParams(vlp);for(Hotspot p:spots){LayoutParams lp=new LayoutParams(Math.max(1,Math.round(p.w*scale)),Math.max(1,Math.round(p.h*scale)));lp.leftMargin=Math.round(dx+p.x*scale);lp.topMargin=Math.round(dy+p.y*scale);p.v.setLayoutParams(lp);}}
+
+        private DashboardGeometry geometry;
+        private final boolean debugTouch=(MainActivity.this.getApplicationInfo().flags & android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE)!=0;
+        private void measureExact(View view,int w,int h){
+            view.measure(MeasureSpec.makeMeasureSpec(w,MeasureSpec.EXACTLY),MeasureSpec.makeMeasureSpec(h,MeasureSpec.EXACTLY));
+        }
+        private void measureAt(View view,DashboardGeometry.Bounds p){measureExact(view,p.width(),p.height());}
+        private void layoutAt(View view,DashboardGeometry.Bounds p){view.layout(p.left,p.top,p.right,p.bottom);}
+        @Override protected void onMeasure(int widthSpec,int heightSpec){
+            // Measure real pixel-size children during the measurement pass, before layout.
+            // Never request new layout parameters from onSizeChanged: the first layout
+            // could otherwise use the old 1 x 1 measurements.
+            int width=MeasureSpec.getMode(widthSpec)==MeasureSpec.UNSPECIFIED?1920:MeasureSpec.getSize(widthSpec);
+            int height=MeasureSpec.getMode(heightSpec)==MeasureSpec.UNSPECIFIED?1080:MeasureSpec.getSize(heightSpec);
+            geometry=new DashboardGeometry(width,height);
+            setMeasuredDimension(width,height);
+            measureExact(art,width,height);
+            measureAt(vinyl,geometry.bounds(1138,300,475,407));
+            for(Hotspot p:spots)measureAt(p.v,geometry.bounds(p.x,p.y,p.w,p.h));
+            // Startup video and screen curtain are appended above the dashboard.
+            for(int i=2+spots.size();i<getChildCount();i++)measureExact(getChildAt(i),width,height);
+        }
+        @Override protected void onLayout(boolean changed,int l,int t,int r,int b){
+            DashboardGeometry g=geometry;
+            if(g==null||g.width!=r-l||g.height!=b-t)g=new DashboardGeometry(r-l,b-t);
+            art.layout(0,0,g.width,g.height);
+            layoutAt(vinyl,g.bounds(1138,300,475,407));
+            for(Hotspot p:spots)layoutAt(p.v,g.bounds(p.x,p.y,p.w,p.h));
+            for(int i=2+spots.size();i<getChildCount();i++)getChildAt(i).layout(0,0,g.width,g.height);
+            if(debugTouch&&changed)android.util.Log.d("TriberTouch","dashboard layout "+g.width+"x"+g.height+" hotspots="+spots.size());
+        }
+        @Override public boolean dispatchTouchEvent(MotionEvent event){
+            boolean handled=super.dispatchTouchEvent(event);
+            if(debugTouch&&event.getActionMasked()==MotionEvent.ACTION_DOWN)android.util.Log.d("TriberTouch","dashboard touch down handled="+handled);
+            return handled;
+        }
+
     }
     private final class Artwork extends View {
         private final Paint p=new Paint(Paint.ANTI_ALIAS_FLAG|Paint.FILTER_BITMAP_FLAG);

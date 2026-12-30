@@ -6,8 +6,8 @@ android {
         applicationId 'com.nihal.triberdrive.v2.lite'
         minSdk 23
         targetSdk 34
-        versionCode 4
-        versionName '2.1.1-lite'
+        versionCode 5
+        versionName '2.1.2-lite'
     }
     compileOptions {
         sourceCompatibility JavaVersion.VERSION_1_8

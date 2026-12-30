@@ -103,10 +103,10 @@ final class WelcomeAudio {
                 tts.setOnUtteranceProgressListener(new android.speech.tts.UtteranceProgressListener(){
                     @Override public void onStart(String id){}
                     @Override public void onDone(String id){handler.post(()->{if(token==generation)stop();});}
-                    @Override public void onError(String id){handler.post(()->{if(token==generation)stop();});}
+                    @Override public void onError(String id){handler.post(()->{if(token==generation){stop();if(preview)message("Offline speech playback failed.");}});}
                 });
                 if(tts.speak(PHRASES[selected-1],TextToSpeech.QUEUE_FLUSH,null,"triber-welcome")==TextToSpeech.SUCCESS)markPlayed(preview);
-                else stop();
+                else {stop();if(preview)message("Offline speech could not start.");}
             }catch(Exception e){stop();if(preview)message("Offline speech unavailable.");}
         }));
     }

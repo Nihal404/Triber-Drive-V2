@@ -50,7 +50,28 @@ def launch():
     adb("shell", "am", "force-stop", args.package)
     adb("shell", "am", "start", "-W", "-n", args.package + "/com.nihal.triberdrive.MainActivity")
 
-def test(label, logical, expected):
+def logs():
+    return adb("logcat", "-d", "-s", "TriberTouch:D", "*:S")
+
+def wait_log(action, label, before, seconds=8):
+    expected=": "+action+" "+label
+    baseline=sum(line.endswith(expected) for line in before.splitlines())
+    failure=": action failed "+label+" "
+    failed_before=before.count(failure)
+    end=time.monotonic()+seconds
+    while time.monotonic()<end:
+        current=logs()
+        if current.count(failure)>failed_before:
+            raise AssertionError("Dashboard action threw: "+label)
+        if sum(line.endswith(expected) for line in current.splitlines())>baseline:
+            time.sleep(.4)
+            if logs().count(failure)>failed_before:
+                raise AssertionError("Dashboard action threw: "+label)
+            return
+        time.sleep(.4)
+    raise AssertionError(f"No {action} callback observed for {label}")
+
+def test(label, logical, expected=None, long_press=False):
     launch()
     target, viewport = wait_for(lambda root: locate(root, label))
     if not target:
@@ -68,25 +89,58 @@ def test(label, logical, expected):
         raise AssertionError(f"Misaligned target: {label}: actual {actual}, expected {intended}")
     tapx = round(dx+(x+w/2)*sx)
     tapy = round(dy+(y+h/2)*sx)
-    adb("shell", "input", "tap", str(tapx), str(tapy))
-    def responded(root):
-        nodes = list(root.iter("node"))
-        return True if any(n.get("text","").startswith(expected) for n in nodes) else None
-    wait_for(responded)
-    print(f"PASS: {label}: {actual} -> {expected}", flush=True)
+    before=logs()
+    if long_press:
+        adb("shell","input","swipe",str(tapx),str(tapy),str(tapx),str(tapy),"1000")
+    else:
+        adb("shell","input","tap",str(tapx),str(tapy))
+    action="long-clicked" if long_press else "clicked"
+    wait_log(action,label,before)
+    if expected:
+        def responded(root):
+            return True if any(n.get("text","").startswith(expected) or n.get("content-desc","").startswith(expected) for n in root.iter("node")) else None
+        wait_for(responded)
+        result="callback AND visible response: "+expected
+    else:
+        result="callback routed; external/system effect not certified"
+    print(f"PASS: {action} {label}: {target} -> {result}",flush=True)
 
-tests = [
-    ("All apps", (1226,928,190,106), "All apps"),
-    ("Weather settings", (396,516,352,122), "Weather"),
-    ("Fuel history", (573,672,151,48), "Fuel history (latest 200)"),
-    ("Log fuel refill", (398,672,161,48), "Log fuel refill"),
-    ("Choose Metrolist or YouTube media source", (800,198,278,62), "Media source"),
-    ("YouTube (parked)", (1009,928,190,106), "Parked use only"),
+# Every visible interactive dashboard target, with app-owned dialog checks where predictable.
+# Hardware, third-party player, location/network and OS settings effects require separate tests.
+tests=[
+    ("GPS speed, enable location",(24,516,352,122),"GPS speed"),
+    ("Weather settings",(396,516,352,122),"Weather"),
+    ("Fuel and mileage options",(24,654,724,218),"Fuel & mileage"),
+    ("Log fuel refill",(398,672,161,48),"Log fuel refill"),
+    ("Fuel history",(573,672,151,48),"Fuel history (latest 200)"),
+    ("Bluetooth",(54,945,116,92)),
+    ("Wi-Fi",(190,945,116,92)),
+    ("Brightness; long-press for screen curtain",(326,945,116,92)),
+    ("Volume down",(462,945,116,92)),
+    ("Volume up",(598,945,116,92)),
+    ("Navigate home",(800,50,286,80),"Home destination"),
+    ("Clock and date; long-press for screen curtain",(1140,50,540,80)),
+    ("Wi-Fi settings",(1717,45,71,80)),
+    ("Bluetooth settings",(1802,45,71,80)),
+    ("Choose Metrolist or YouTube media source",(800,198,278,62),"Media source"),
+    ("Previous track",(950,460,110,110)),
+    ("Next track",(1600,460,110,110)),
+    ("Play or pause",(1273,710,114,80)),
+    ("Mute",(1744,712,112,76)),
+    ("Music timeline",(852,814,948,50)),
+    ("Maps",(792,928,190,106)),
+    ("YouTube (parked)",(1009,928,190,106),"Parked use only"),
+    ("All apps",(1226,928,190,106),"All apps"),
+    ("Files",(1443,928,190,106)),
+    ("Phone",(1660,928,190,106)),
+    ("Navigate home",(800,50,286,80),"Home destination",True),
+    ("Clock and date; long-press for screen curtain",(1140,50,540,80),"Screen curtain. Tap to restore dashboard.",True),
+    ("Brightness; long-press for screen curtain",(326,945,116,92),"Screen curtain. Tap to restore dashboard.",True),
+    ("All apps",(1226,928,190,106),"Triber Drive V2",True),
 ]
 try:
     for test_case in tests:
         test(*test_case)
 finally:
-    # Only the debug tag; no location, typed fuel/financial data or notifications.
-    print(adb("logcat", "-d", "-s", "TriberTouch:D", "*:S"))
-print("All dashboard touch smoke tests passed.")
+    print(logs())
+print("All 25 dashboard tap routes and 4 long-press routes passed.")

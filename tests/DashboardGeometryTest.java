@@ -23,7 +23,13 @@ public final class DashboardGeometryTest {
         box(tall,396,516,352,122,223,347,421,415);
         for(int[] screen:new int[][]{{1920,1080},{1280,720},{1024,600},{2400,1080},{1080,720},{800,480}}) {
             DashboardGeometry g=new DashboardGeometry(screen[0],screen[1]);
-            for(int[] tile:new int[][]{{24,516,352,122},{396,516,352,122},{398,672,161,48},{573,672,151,48},{800,198,278,62},{1226,928,190,106},{54,945,116,92},{1273,710,114,80}}) {
+            DashboardGeometry.Bounds vinyl=g.recordBounds();
+            if(vinyl.top<=g.bounds(800,318,1040,44).bottom ||
+                    vinyl.bottom>=g.bounds(1273,710,114,80).top ||
+                    vinyl.left<=g.bounds(950,460,110,110).right ||
+                    vinyl.right>=g.bounds(1600,460,110,110).left)
+                throw new AssertionError("Vinyl overlaps text or transport controls");
+            for(int[] tile:new int[][]{{1712,50,160,80},{24,516,352,122},{396,516,352,122},{398,672,161,48},{573,672,151,48},{800,198,278,62},{1226,928,190,106},{54,945,116,92},{1273,710,114,80}}) {
                 DashboardGeometry.Bounds p=g.bounds(tile[0],tile[1],tile[2],tile[3]);
                 if(p.left<0||p.top<0||p.right>g.width||p.bottom>g.height||p.width()<=1||p.height()<=1)throw new AssertionError("Invalid control bounds");
             }

@@ -12,6 +12,8 @@ public final class DashboardGeometry {
         dx = (this.width - W * scale) / 2f;
         dy = (this.height - H * scale) / 2f;
     }
+    // Keep the entire disc and arm below the artist and above the playback controls.
+    public Bounds recordBounds() { return bounds(1179, 370, 374, 320); }
     public Bounds bounds(float x, float y, float w, float h) {
         int left = Math.round(dx + x * scale);
         int top = Math.round(dy + y * scale);

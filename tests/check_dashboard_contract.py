@@ -20,6 +20,16 @@ long_cases={c[0]:c[1] for c in cases if len(c)>=4 and c[3]}
 assert short_cases==controls, f"Tap coverage/geometry mismatch: {set(controls)^set(short_cases)}"
 assert set(long_cases)==longs, f"Long-press coverage mismatch: {longs^set(long_cases)}"
 assert all(controls[label]==rect for label,rect in long_cases.items()), "Incorrect long-press geometry"
-assert len(controls)==25 and len(longs)==4, "Unexpected dashboard control count; update the audit intentionally"
+assert len(controls)==24 and len(longs)==3, "Unexpected dashboard control count; update the audit intentionally"
 assert not re.search(r'(?:\(\)|v)\s*->\s*\{\s*\}',java), "Empty dashboard callback"
 print(f"Dashboard contract passed: {len(controls)} tap and {len(longs)} long-press routes covered")
+
+def body(name):
+    return java.split("private void "+name+"(){",1)[1].split("\n    }",1)[0]
+assert "google.navigation:q=Home" in body("goHome")
+assert "requestPermissions" not in body("goHome") and "setHome()" not in java
+assert "AlertDialog" not in body("youtube") and "knownMoving()" in body("youtube")
+assert "openPackage(YOUTUBE)" in body("youtube")
+assert "ACTION_WIFI_SETTINGS" not in java and "ACTION_BLUETOOTH_SETTINGS" not in java
+assert "controls.bluetoothOn" in java and "controls.wifiOn" in java
+assert java.count(".recordBounds()")==2

@@ -47,15 +47,18 @@ public final class MainActivity extends Activity implements LocationListener {
     private LocationManager loc;private Location gps;
     private FuelStore fuelStore;private FuelStore.Entry lastFill;private FuelMath.Result mileage;
     private boolean visible,locationSubscribed,sessionRegistered,mediaAccess,playing,weatherBusy,previewing,pendingFuelForm;
-    private String title="Connect your music",artist="Select Metrolist or YouTube",source="Auto",sourceLabel="Media source";
+    private String title="Connect your music",artist="Play audio in any app",sourceLabel="Media source";
     private PlaybackState playback;private long duration,positionAtUpdate,positionUpdateElapsed;private float playbackSpeed;
     private Bitmap albumArt;
-    private int brightnessIndex=1;private final float[] brightnessLevels={.35f,.70f,1f};
+    private QuickControls controls;
+    private final DashboardPolicy.Rotation rotation = new DashboardPolicy.Rotation();
+    private ComponentName preferredPlayer;
+    private Ambient ambient;
     private Integer weatherTemp;private long weatherUpdated,lastWeatherAttempt;
     private VideoView splash;private WelcomeAudio welcome;private static boolean firstLaunchShown;private boolean pendingStartup;
     private ImageView curtain;private boolean importingCurtain,importingAudio,curtainKeepAwake;
     private final Runnable drawTick=new Runnable(){@Override public void run(){
-        if(!visible||curtain!=null||previewing)return;
+        if(!visible||curtain!=null||previewing||ambient!=null)return;
         if(playing){
             if(root!=null)root.vinyl.invalidate();long sec=position()/1000;if(sec!=lastDrawSecond){lastDrawSecond=sec;if(root!=null)root.art.invalidate();}
             handler.postDelayed(this,pref.getBoolean("low_power",true)?83:50);
@@ -71,18 +74,19 @@ public final class MainActivity extends Activity implements LocationListener {
     @Override protected void onCreate(Bundle b){
         super.onCreate(b);pref=getSharedPreferences("drive_v2",MODE_PRIVATE);welcome=new WelcomeAudio(this,pref,handler);
         audio=(AudioManager)getSystemService(AUDIO_SERVICE);sessions=(MediaSessionManager)getSystemService(MEDIA_SESSION_SERVICE);loc=(LocationManager)getSystemService(LOCATION_SERVICE);
-        fuelStore=new FuelStore(this);source=pref.getString("source","Auto");
+        fuelStore=new FuelStore(this);controls=new QuickControls(this,pref,this::refresh);
+        preferredPlayer=ComponentName.unflattenFromString(pref.getString("preferred_player",""));
         if(pref.contains("weather_temp")){weatherTemp=pref.getInt("weather_temp",0);weatherUpdated=pref.getLong("weather_time",0);}
         root=new Dashboard(this);setContentView(root);immersive();loadFuel();
         if(!firstLaunchShown&&b==null){firstLaunchShown=true;pendingStartup=true;}
     }
     private void immersive(){getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_FULLSCREEN|View.SYSTEM_UI_FLAG_HIDE_NAVIGATION|View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY|View.SYSTEM_UI_FLAG_LAYOUT_STABLE|View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN|View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION);}
     @Override public void onWindowFocusChanged(boolean has){super.onWindowFocusChanged(has);if(has)immersive();}
-    @Override protected void onResume(){super.onResume();visible=true;subscribeLocation();attachSessions();scheduleDraw();if(pendingStartup){pendingStartup=false;handler.post(()->{if(visible&&!knownMoving()){if(pref.getBoolean("startup_video",false))showStartup();welcome.play(false);}});}if(pendingFuelForm){pendingFuelForm=false;handler.post(()->fuelForm());}}
-    @Override protected void onPause(){visible=false;handler.removeCallbacks(drawTick);detachSessions();unsubscribeLocation();stopStartup();hideCurtain();welcome.stop();super.onPause();}
-    @Override protected void onDestroy(){handler.removeCallbacksAndMessages(null);detachSessions();unsubscribeLocation();stopStartup();hideCurtain();welcome.stop();network.shutdown();io.execute(()->fuelStore.close());io.shutdown();super.onDestroy();}
-    private void refresh(){if(root!=null&&curtain==null&&!previewing&&!isFinishing()&&!isDestroyed()){root.art.invalidate();root.vinyl.invalidate();}}
-    private void scheduleDraw(){handler.removeCallbacks(drawTick);if(visible&&curtain==null&&!previewing)handler.post(drawTick);}
+    @Override protected void onResume(){super.onResume();visible=true;controls.resume();subscribeLocation();attachSessions();scheduleDraw();if(pendingStartup){pendingStartup=false;handler.post(()->{if(visible&&!knownMoving()){if(pref.getBoolean("startup_video",false))showStartup();welcome.play(false);}});}if(pendingFuelForm){pendingFuelForm=false;handler.post(()->fuelForm());}}
+    @Override protected void onPause(){visible=false;controls.pause();hideAmbient();handler.removeCallbacks(drawTick);detachSessions();unsubscribeLocation();stopStartup();hideCurtain();welcome.stop();super.onPause();}
+    @Override protected void onDestroy(){hideAmbient();handler.removeCallbacksAndMessages(null);detachSessions();unsubscribeLocation();stopStartup();hideCurtain();welcome.stop();network.shutdown();io.execute(()->fuelStore.close());io.shutdown();super.onDestroy();}
+    private void refresh(){if(ambient!=null){ambient.invalidate();return;}if(root!=null&&curtain==null&&!previewing&&!isFinishing()&&!isDestroyed()){root.art.invalidate();root.vinyl.invalidate();}}
+    private void scheduleDraw(){handler.removeCallbacks(drawTick);if(visible&&curtain==null&&!previewing&&ambient==null)handler.post(drawTick);}
     private void message(String s){if(!isFinishing())Toast.makeText(this,s,Toast.LENGTH_SHORT).show();}
     private boolean tryOpen(Intent intent){
         try{startActivity(intent);return true;}catch(RuntimeException e){return false;}
@@ -100,9 +104,6 @@ public final class MainActivity extends Activity implements LocationListener {
         try{Intent i=getPackageManager().getLaunchIntentForPackage(name);return i!=null&&tryOpen(i);}
         catch(RuntimeException e){return false;}
     }
-    private void wifi(){settings(Settings.ACTION_WIFI_SETTINGS);}
-    private void bluetooth(){settings(Settings.ACTION_BLUETOOTH_SETTINGS);}
-    private void brightness(){brightnessIndex=(brightnessIndex+1)%brightnessLevels.length;WindowManager.LayoutParams p=getWindow().getAttributes();p.screenBrightness=brightnessLevels[brightnessIndex];getWindow().setAttributes(p);message("Launcher brightness: "+Math.round(p.screenBrightness*100)+"%");refresh();}
     private void volume(int direction){
         try{
             if(audio==null||audio.isVolumeFixed()){message("Use the head unit's own volume controls.");return;}
@@ -120,16 +121,17 @@ public final class MainActivity extends Activity implements LocationListener {
         }else if(openPackage("com.google.android.apps.maps")||tryOpen(new Intent(Intent.ACTION_VIEW,Uri.parse("geo:0,0"))))return;
         message("No compatible navigation app found. Install or select one from Apps.");
     }
-    private void setHome(){
-        if(knownMoving()){message("Set the home destination while safely parked.");return;}
-        EditText input=new EditText(this);input.setSingleLine(true);input.setHint("Home address or place");input.setText(pref.getString("home",""));
-        new AlertDialog.Builder(this).setTitle("Home destination").setMessage("Stored locally on this device. Set while parked.").setView(input).setNegativeButton("Cancel",null).setPositiveButton("Save",(d,w)->{String value=input.getText().toString().trim();pref.edit().putString("home",value).apply();message(value.isEmpty()?"Home destination cleared.":"Home destination saved.");}).show();
+    private void goHome(){
+        // Android exposes a navigation query, not the user's private saved address.
+        Intent home = new Intent(Intent.ACTION_VIEW, Uri.parse("google.navigation:q=Home&mode=d"))
+            .setPackage("com.google.android.apps.maps");
+        if(!tryOpen(home) && !openPackage("com.google.android.apps.maps"))
+            message("Install Google Maps and save Home in your Maps account.");
     }
-    private void goHome(){String home=pref.getString("home","");if(home.isEmpty())setHome();else maps(home);}
     private boolean knownMoving(){return freshGps(5000)&&gps.hasSpeed()&&gps.getSpeed()>1.4f;}
     private void youtube(){
         if(knownMoving()){message("YouTube is for parked use only.");return;}
-        new AlertDialog.Builder(this).setTitle("Parked use only").setMessage("Open YouTube only when safely parked.").setNegativeButton("Cancel",null).setPositiveButton("Open",(d,w)->{if(knownMoving()){message("YouTube is for parked use only.");return;}if(!openPackage(YOUTUBE))message("YouTube not installed or unavailable.");}).show();
+        if(!openPackage(YOUTUBE))message("YouTube not installed or unavailable.");
     }
     private void files(){
         if(knownMoving()){message("Browse files only while safely parked.");return;}
@@ -152,31 +154,34 @@ public final class MainActivity extends Activity implements LocationListener {
         new AlertDialog.Builder(this).setTitle("Phone").setMessage("No Android dialer was found. If the head unit has a vendor Bluetooth Phone app, select it from Apps.")
             .setNegativeButton("Close",null).setPositiveButton("Open Apps",(d,w)->apps()).show();
     }
-    private void apps(){
-        if(knownMoving()){message("Open all apps while parked.");return;}
-        Intent q=new Intent(Intent.ACTION_MAIN);q.addCategory(Intent.CATEGORY_LAUNCHER);ArrayList<ResolveInfo> all=new ArrayList<>();
-        for(ResolveInfo a:getPackageManager().queryIntentActivities(q,0))if(!a.activityInfo.packageName.equals(getPackageName()))all.add(a);
-        Collections.sort(all,(a,b)->a.loadLabel(getPackageManager()).toString().compareToIgnoreCase(b.loadLabel(getPackageManager()).toString()));
-        GridView grid=new GridView(this);grid.setNumColumns(4);grid.setVerticalSpacing(dp(12));grid.setHorizontalSpacing(dp(10));grid.setPadding(dp(10),dp(12),dp(10),dp(12));
-        grid.setAdapter(new BaseAdapter(){
-            public int getCount(){return all.size()+1;}public Object getItem(int i){return i==0?null:all.get(i-1);}public long getItemId(int i){return i;}
-            public View getView(int i,View old,android.view.ViewGroup parent){
-                LinearLayout item=old instanceof LinearLayout?(LinearLayout)old:new LinearLayout(MainActivity.this);
-                if(old==null){item.setOrientation(LinearLayout.VERTICAL);item.setGravity(Gravity.CENTER);item.setPadding(dp(4),dp(8),dp(4),dp(8));ImageView image=new ImageView(MainActivity.this);item.addView(image,new LinearLayout.LayoutParams(dp(44),dp(44)));TextView text=new TextView(MainActivity.this);text.setGravity(Gravity.CENTER);text.setMaxLines(2);text.setTextColor(WHITE);text.setTextSize(14);item.addView(text,new LinearLayout.LayoutParams(-1,dp(44)));}
-                ImageView image=(ImageView)item.getChildAt(0);TextView text=(TextView)item.getChildAt(1);
-                if(i==0){image.setImageResource(android.R.drawable.ic_menu_preferences);text.setText("Launcher settings");}else{ResolveInfo r=all.get(i-1);image.setImageDrawable(r.loadIcon(getPackageManager()));text.setText(r.loadLabel(getPackageManager()));}return item;
+    private void apps(){ showApps(false); }
+    private void showApps(boolean pickPlayer){
+        if(knownMoving()){message("Open apps while parked.");return;}
+        new AppShelf(this,pref,pickPlayer,new AppShelf.Listener(){
+            public void preferences(){launcherSettings();}
+            public void open(ComponentName app){
+                if(knownMoving())return;
+                if(pickPlayer){
+                    preferredPlayer=app;
+                    pref.edit().putString("preferred_player",app.flattenToString()).apply();
+                    refreshSessions();
+                }
+                launchComponent(app);
             }
         });
-        AlertDialog dialog=new AlertDialog.Builder(this).setTitle("All apps").setView(grid).setNegativeButton("Close",null).create();
-        grid.setOnItemClickListener((parent,v,i,id)->{dialog.dismiss();if(i==0){launcherSettings();return;}ResolveInfo r=all.get(i-1);if(r.activityInfo.packageName.equals(YOUTUBE)){youtube();return;}Intent in=new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER).setComponent(new ComponentName(r.activityInfo.packageName,r.activityInfo.name));open(in);});
-        dialog.show();if(dialog.getWindow()!=null)dialog.getWindow().setLayout(Math.min(getResources().getDisplayMetrics().widthPixels-dp(40),dp(860)),-2);
+    }
+    private void launchComponent(ComponentName app){
+        if(knownMoving()){message("Open apps while parked.");return;}
+        if(app.getPackageName().equals(YOUTUBE)){youtube();return;}
+        if(!tryOpen(Intent.makeMainActivity(app).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK|
+                Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)))message("App unavailable. Choose another app.");
     }
     private int dp(int n){return Math.round(n*getResources().getDisplayMetrics().density);}
     private void launcherSettings(){
         if(knownMoving()){message("Change launcher settings while parked.");return;}
-        String[] options={"Set home destination","Media source & access","GPS speed permission","Weather consent & refresh","Low-power animation: "+(pref.getBoolean("low_power",true)?"ON":"OFF"),"Startup video & welcome","Screen curtain / screensaver","Phone screen mirroring","Choose default Home app","System settings"};
+        String[] options={"Display brightness","Media source & access","GPS speed permission","Weather consent & refresh","Low-power animation: "+(pref.getBoolean("low_power",true)?"ON":"OFF"),"Startup video & welcome","Screen curtain / screensaver","Phone screen mirroring","Choose default Home app","System settings"};
         new AlertDialog.Builder(this).setTitle("Triber Drive V2").setItems(options,(d,i)->{
-            switch(i){case 0:setHome();break;case 1:chooseSource();break;case 2:requestSpeed();break;case 3:weatherSettings();break;case 4:boolean low=!pref.getBoolean("low_power",true);pref.edit().putBoolean("low_power",low).apply();scheduleDraw();message("Low-power mode "+(low?"enabled":"disabled"));launcherSettings();break;case 5:startupSettings();break;case 6:curtainSettings();break;case 7:mirroringSettings();break;case 8:settings(Settings.ACTION_HOME_SETTINGS);break;case 9:settings(Settings.ACTION_SETTINGS);break;}
+            switch(i){case 0:controls.brightness();break;case 1:chooseSource();break;case 2:requestSpeed();break;case 3:weatherSettings();break;case 4:boolean low=!pref.getBoolean("low_power",true);pref.edit().putBoolean("low_power",low).apply();scheduleDraw();message("Low-power mode "+(low?"enabled":"disabled"));launcherSettings();break;case 5:startupSettings();break;case 6:curtainSettings();break;case 7:mirroringSettings();break;case 8:settings(Settings.ACTION_HOME_SETTINGS);break;case 9:settings(Settings.ACTION_SETTINGS);break;}
         }).setNegativeButton("Close",null).show();
     }
     private void mediaSettings(){
@@ -186,16 +191,16 @@ public final class MainActivity extends Activity implements LocationListener {
     }
     private void chooseSource(){
         if(knownMoving()){message("Choose your media source while safely parked.");return;}
-        String[] choices={"Auto • active player","Metrolist","YouTube","YouTube Music","Enable media access","Open selected music app"};
+        String[] choices={"Auto · follow active player","Choose installed player","Open music app","Media access & track details"};
         new AlertDialog.Builder(this).setTitle("Media source").setItems(choices,(d,i)->{
-            if(i==4){mediaSettings();return;}if(i==5){openMusic();return;}source=new String[]{"Auto","Metrolist","YouTube","YouTube Music"}[i];pref.edit().putString("source",source).apply();refreshSessions();if(controller==null)openMusic();
+            switch(i){
+                case 0: preferredPlayer=null;pref.edit().remove("preferred_player").apply();
+                    refreshSessions();message("Following the active player");break;
+                case 1: showApps(true);break;
+                case 2: openMusic();break;
+                case 3: mediaSettings();break;
+            }
         }).setNegativeButton("Close",null).show();
-    }
-    private boolean matches(String pkg){
-        if("Auto".equals(source))return true;
-        if("Metrolist".equals(source))return pkg.equals(METRO)||pkg.equals(METRO+".debug");
-        if("YouTube".equals(source))return pkg.equals(YOUTUBE);
-        return pkg.equals(YTM);
     }
     private String friendly(String pkg){
         if(pkg.startsWith(METRO))return "Metrolist";
@@ -203,11 +208,14 @@ public final class MainActivity extends Activity implements LocationListener {
         try{return getPackageManager().getApplicationLabel(getPackageManager().getApplicationInfo(pkg,0)).toString();}catch(Exception e){return "Media";}
     }
     private void openMusic(){
-        if(source.equals("YouTube")){youtube();return;}
-        if(source.equals("YouTube Music")){if(!openPackage(YTM))message("YouTube Music not installed.");return;}
-        if(openPackage(METRO)||openPackage(METRO+".debug"))return;
-        if(source.equals("Auto")&&openPackage(YTM))return;
-        message("Install or open your preferred music app.");
+        if(knownMoving()){message("Open the music app while parked.");return;}
+        if(preferredPlayer!=null){launchComponent(preferredPlayer);return;}
+        if(controller!=null){
+            String pkg=controller.getPackageName();
+            if(pkg.equals(YOUTUBE)){youtube();return;}
+            if(openPackage(pkg))return;
+        }
+        showApps(true);
     }
     private void attachSessions(){
         if(sessions==null)return;
@@ -225,16 +233,26 @@ public final class MainActivity extends Activity implements LocationListener {
         catch(Exception e){mediaAccess=false;bindController(null);}
     }
     private void selectSession(List<MediaController> list){
-        if(!visible)return;MediaController pick=null;
-        if(list!=null)for(MediaController m:list){if(!matches(m.getPackageName()))continue;if(pick==null)pick=m;PlaybackState s=m.getPlaybackState();if(s!=null&&s.getState()==PlaybackState.STATE_PLAYING){pick=m;break;}}
+        if(!visible)return;
+        MediaController pick=null;
+        int best=-1;
+        if(list!=null)for(MediaController m:list){
+            try{
+                PlaybackState state=m.getPlaybackState();
+                boolean active=state!=null && state.getState()==PlaybackState.STATE_PLAYING;
+                boolean preferred=preferredPlayer!=null && preferredPlayer.getPackageName().equals(m.getPackageName());
+                int rank=DashboardPolicy.rank(active,preferred);
+                if(rank>best){best=rank;pick=m;}
+            }catch(RuntimeException ignored){}
+        }
         if(controller!=null&&pick!=null&&controller.getSessionToken().equals(pick.getSessionToken()))return;
         bindController(pick);
     }
     private void bindController(MediaController m){
         if(controller!=null){try{controller.unregisterCallback(mediaCallback);}catch(Exception ignored){}}
-        controller=m;playback=null;playing=false;duration=0;positionAtUpdate=0;albumArt=null;
-        if(m==null){sourceLabel=source.equals("Auto")?"Media source":source;title=mediaAccess?"No active media":"Connect your music";artist=mediaAccess?"Open selected player":"Basic controls · enable live info in Media source";scheduleDraw();refresh();return;}
-        try{sourceLabel=friendly(m.getPackageName());m.registerCallback(mediaCallback,handler);applyMetadata(m.getMetadata());applyPlayback(m.getPlaybackState());}catch(Exception e){controller=null;}
+        rotation.frame(0,false);controller=m;playback=null;playing=false;duration=0;positionAtUpdate=0;albumArt=null;
+        if(m==null){sourceLabel=preferredPlayer==null?"Media source":friendly(preferredPlayer.getPackageName());title=mediaAccess?"No active media":"Connect your music";artist=mediaAccess?"Play audio in any app":"Basic controls · enable live info in Media source";scheduleDraw();refresh();return;}
+        try{sourceLabel=friendly(m.getPackageName());m.registerCallback(mediaCallback,handler);applyMetadata(m.getMetadata());applyPlayback(m.getPlaybackState());}catch(Exception e){bindController(null);}
     }
     private void applyMetadata(MediaMetadata m){
         String t=m==null?null:m.getString(MediaMetadata.METADATA_KEY_TITLE),a=m==null?null:m.getString(MediaMetadata.METADATA_KEY_ARTIST);
@@ -247,11 +265,11 @@ public final class MainActivity extends Activity implements LocationListener {
         }refresh();
     }
     private void applyPlayback(PlaybackState s){
-        playback=s;playing=s!=null&&s.getState()==PlaybackState.STATE_PLAYING;positionAtUpdate=s==null?0:Math.max(0,s.getPosition());positionUpdateElapsed=s==null?0:s.getLastPositionUpdateTime();playbackSpeed=s==null?0:s.getPlaybackSpeed();scheduleDraw();refresh();
+        playback=s;playing=s!=null&&s.getState()==PlaybackState.STATE_PLAYING;if(!playing)rotation.frame(0,false);positionAtUpdate=s==null?0:Math.max(0,s.getPosition());positionUpdateElapsed=s==null?0:s.getLastPositionUpdateTime();playbackSpeed=s==null?0:s.getPlaybackSpeed();scheduleDraw();refresh();
     }
     private long position(){long pos=positionAtUpdate;if(playing&&positionUpdateElapsed>0)pos+=Math.max(0,Math.round((SystemClock.elapsedRealtime()-positionUpdateElapsed)*playbackSpeed));return duration>0?Math.min(pos,duration):pos;}
     private void media(int command){
-        if(controller==null){if(!mediaAccess||"Auto".equals(source)){sendBasicMediaKey(command);return;}message("No active media session. Open your player first.");openMusic();return;}
+        if(controller==null){sendBasicMediaKey(command);return;}
         try{
             long supported=playback==null?0:playback.getActions();
             long needed=command<0?PlaybackState.ACTION_SKIP_TO_PREVIOUS:command>0?PlaybackState.ACTION_SKIP_TO_NEXT:playing?PlaybackState.ACTION_PAUSE|PlaybackState.ACTION_PLAY_PAUSE:PlaybackState.ACTION_PLAY|PlaybackState.ACTION_PLAY_PAUSE;
@@ -302,6 +320,7 @@ public final class MainActivity extends Activity implements LocationListener {
     private void unsubscribeLocation(){if(loc!=null&&locationSubscribed){try{loc.removeUpdates(this);}catch(Exception ignored){}}locationSubscribed=false;}
     @Override public void onRequestPermissionsResult(int req,String[] p,int[] results){
         super.onRequestPermissionsResult(req,p,results);
+        if(req==QuickControls.REQUEST_BT){controls.permissionResult(visible);return;}
         if(visible&&(req==LOC_REQUEST||req==FUEL_LOC_REQUEST))subscribeLocation();
         if(req==LOC_REQUEST&&visible&&!knownMoving()){
             if(hasGpsPermission())showGpsStatus();
@@ -309,7 +328,7 @@ public final class MainActivity extends Activity implements LocationListener {
         }
         if(req==FUEL_LOC_REQUEST){if(visible)handler.post(()->fuelForm());else pendingFuelForm=true;}
     }
-    @Override public void onLocationChanged(Location l){gps=l;if(curtain!=null&&knownMoving())hideCurtain();refresh();maybeWeather(false);}
+    @Override public void onLocationChanged(Location l){gps=l;if(curtain!=null&&knownMoving())hideCurtain();if(ambient!=null&&knownMoving())hideAmbient();refresh();maybeWeather(false);}
     @Override public void onProviderEnabled(String p){if(visible){unsubscribeLocation();subscribeLocation();}}
     @Override public void onProviderDisabled(String p){gps=null;if(visible){unsubscribeLocation();subscribeLocation();}refresh();}
     @Override public void onStatusChanged(String p,int s,Bundle b){}
@@ -380,7 +399,13 @@ public final class MainActivity extends Activity implements LocationListener {
     private String entryLine(FuelStore.Entry e){String date=new SimpleDateFormat("dd MMM yyyy, HH:mm",Locale.getDefault()).format(new Date(e.time));return date+" · "+num(e.litres,2)+" L · ₹"+num(e.rupees,0)+(e.full?" · Full":" · Partial");}
     private void history(){
         if(knownMoving()){message("View history while parked.");return;}
-        io.execute(()->{List<FuelStore.Entry> entries=fuelStore.recent(200);FuelMath.Result m=fuelStore.mileage();handler.post(()->{
+        if(io.isShutdown())return;
+        io.execute(()->{
+            final List<FuelStore.Entry> entries;
+            final FuelMath.Result m;
+            try{entries=fuelStore.recent(200);m=fuelStore.mileage();}
+            catch(RuntimeException ex){handler.post(()->message("Fuel history unavailable"));return;}
+            handler.post(()->{
             if(isFinishing()||!visible)return;
             String[] labels=new String[entries.size()];for(int i=0;i<labels.length;i++)labels[i]=entryLine(entries.get(i));
             String summary=m==null?"No mileage estimate yet. Mark two full tanks and log every refill in between.":num(m.kmPerLitre,1)+" km/L · "+num(m.distanceKm,1)+" km · "+num(m.litresConsumed,2)+" L consumed (full-to-full estimate) · ₹"+num(m.rupeesPerKm,2)+"/km";
@@ -490,7 +515,7 @@ public final class MainActivity extends Activity implements LocationListener {
     private void showStartup(){
         if(previewing||curtain!=null||root==null||!visible||knownMoving())return;
         previewing=true;handler.removeCallbacks(drawTick);root.hideForIntro(true);
-        splash=new VideoView(this);splash.setBackgroundColor(BG);
+        splash=new VideoView(this);splash.setBackgroundColor(Color.TRANSPARENT);
         if(Build.VERSION.SDK_INT>=26)splash.setAudioFocusRequest(AudioManager.AUDIOFOCUS_NONE);
         root.addView(splash,new FrameLayout.LayoutParams(-1,-1));
         splash.setOnCompletionListener(mp->stopStartup());
@@ -557,6 +582,65 @@ public final class MainActivity extends Activity implements LocationListener {
             handler.post(()->{importingCurtain=false;if(isFinishing()||isDestroyed())return;if(ok){pref.edit().putBoolean("curtain_photo_mode",true).apply();message("Photo saved. Long-press clock to activate.");}else message("Cannot import this photo.");});
         });
     }
+    private void showAmbient(){
+        if(knownMoving()){message("Use Ambient mode while parked.");return;}
+        if(ambient!=null||curtain!=null||previewing||!visible)return;
+        handler.removeCallbacks(drawTick);
+        root.hideForIntro(true);
+        ambient=new Ambient();
+        root.addView(ambient,new FrameLayout.LayoutParams(-1,-1));
+        ambient.run();
+    }
+    private void hideAmbient(){
+        if(ambient==null)return;
+        handler.removeCallbacks(ambient);
+        root.removeView(ambient);
+        ambient=null;
+        root.hideForIntro(false);
+        refresh();
+        scheduleDraw();
+    }
+    private final class Ambient extends View implements Runnable {
+        private final Paint brush=new Paint(Paint.ANTI_ALIAS_FLAG|Paint.FILTER_BITMAP_FLAG);
+        private final SimpleDateFormat clock=new SimpleDateFormat("HH:mm",Locale.getDefault());
+        private final SimpleDateFormat date=new SimpleDateFormat("EEEE, d MMMM",Locale.getDefault());
+        private final RectF sleeve=new RectF(840,524,1080,764);
+        Ambient(){
+            super(MainActivity.this);
+            setContentDescription("Ambient mode. Tap to restore dashboard.");
+            setKeepScreenOn(true);
+            setFocusable(true);
+            setOnClickListener(v->hideAmbient());
+            brush.setTextAlign(Paint.Align.CENTER);
+        }
+        public void run(){
+            if(ambient!=this||!visible)return;
+            invalidate();
+            handler.postDelayed(this,60000-System.currentTimeMillis()%60000);
+        }
+        private void line(Canvas canvas,String text,float baseline,float size,int color){
+            brush.setTextSize(size);brush.setColor(color);
+            canvas.drawText(root.art.fitted(text,size,1560,false),960,baseline,brush);
+        }
+        protected void onDraw(Canvas canvas){
+            canvas.drawColor(Color.BLACK);
+            float scale=Math.min(getWidth()/W,getHeight()/H);
+            canvas.save();
+            canvas.translate((getWidth()-W*scale)/2,(getHeight()-H*scale)/2);
+            canvas.scale(scale,scale);
+            Date now=new Date();
+            boolean art=albumArt!=null && !albumArt.isRecycled();
+            canvas.translate(0,art?0:126);
+            line(canvas,clock.format(now),372,234,WHITE);
+            line(canvas,date.format(now),461,49,GOLD);
+            if(art){brush.setColor(WHITE);canvas.drawBitmap(albumArt,null,sleeve,brush);}
+            if(controller!=null){
+                line(canvas,title,art?854:602,52,WHITE);
+                line(canvas,artist,art?918:670,36,MUTED);
+            }
+            canvas.restore();
+        }
+    }
     private void showCurtain(){
         if(knownMoving()){message("Use screen curtain only while safely parked.");return;}
         if(curtain!=null||root==null||!visible)return;
@@ -583,7 +667,7 @@ public final class MainActivity extends Activity implements LocationListener {
         scheduleDraw();refresh();
     }
     @Override public void onBackPressed(){
-        if(curtain!=null){hideCurtain();return;}
+        if(ambient!=null){hideAmbient();return;}if(curtain!=null){hideCurtain();return;}
         if(previewing){stopStartup();welcome.stop();return;}
         super.onBackPressed();
     }
@@ -647,11 +731,11 @@ public final class MainActivity extends Activity implements LocationListener {
             spot(24,516,352,122,"GPS speed, enable location",()->requestSpeed());spot(396,516,352,122,"Weather settings",()->weatherSettings());
             spot(24,654,724,218,"Fuel and mileage options",()->fuelMenu());
             spot(398,672,161,48,"Log fuel refill",()->startFuel());spot(573,672,151,48,"Fuel history",()->history());
-            spot(54,945,116,92,"Bluetooth",()->bluetooth());spot(190,945,116,92,"Wi-Fi",()->wifi());spot(326,945,116,92,"Brightness; long-press for screen curtain",()->brightness());longClick(spots.get(spots.size()-1).v,"Brightness; long-press for screen curtain",()->showCurtain());spot(462,945,116,92,"Volume down",()->volume(AudioManager.ADJUST_LOWER));spot(598,945,116,92,"Volume up",()->volume(AudioManager.ADJUST_RAISE));
-            spot(800,50,286,80,"Navigate home",()->goHome());longClick(spots.get(spots.size()-1).v,"Navigate home",()->setHome());
+            spot(54,945,116,92,"Bluetooth",controls::toggleBluetooth);spot(190,945,116,92,"Wi-Fi",controls::toggleWifi);spot(326,945,116,92,"Brightness; long-press for screen curtain",controls::brightness);longClick(spots.get(spots.size()-1).v,"Brightness; long-press for screen curtain",()->showCurtain());spot(462,945,116,92,"Volume down",()->volume(AudioManager.ADJUST_LOWER));spot(598,945,116,92,"Volume up",()->volume(AudioManager.ADJUST_RAISE));
+            spot(800,50,286,80,"Navigate home",()->goHome());
             spot(1140,50,540,80,"Clock and date; long-press for screen curtain",()->settings(Settings.ACTION_DATE_SETTINGS));longClick(spots.get(spots.size()-1).v,"Clock and date; long-press for screen curtain",()->showCurtain());
-            spot(1717,45,71,80,"Wi-Fi settings",()->wifi());spot(1802,45,71,80,"Bluetooth settings",()->bluetooth());
-            spot(800,198,278,62,"Choose Metrolist or YouTube media source",()->chooseSource());spot(950,460,110,110,"Previous track",()->media(-1));spot(1600,460,110,110,"Next track",()->media(1));
+            spot(1712,50,160,80,"Ambient mode",()->showAmbient());
+            spot(800,198,278,62,"Choose media source",()->chooseSource());spot(950,460,110,110,"Previous track",()->media(-1));spot(1600,460,110,110,"Next track",()->media(1));
             spot(1273,710,114,80,"Play or pause",()->media(0));spot(1744,712,112,76,"Mute",()->mute());
             View progress=new View(MainActivity.this);progress.setContentDescription("Music timeline");progress.setFocusable(true);
             progress.setOnTouchListener((v,event)->{
@@ -663,7 +747,7 @@ public final class MainActivity extends Activity implements LocationListener {
             });
             progress.setOnClickListener(v->{final float fraction=seekTapFraction;seekTapFraction=-1f;runAction("clicked","Music timeline",()->{if(fraction>=0)seek(fraction);else showSeekDialog();});});
             spots.add(new Hotspot(progress,852,814,948,50));addView(progress,new LayoutParams(1,1));
-            spot(792,928,190,106,"Maps",()->maps(null));spot(1009,928,190,106,"YouTube (parked)",()->youtube());spot(1226,928,190,106,"All apps",()->apps());longClick(spots.get(spots.size()-1).v,"All apps",()->launcherSettings());spot(1443,928,190,106,"Files",()->files());spot(1660,928,190,106,"Phone",()->phone());
+            spot(792,928,190,106,"Maps",()->maps(null));spot(1009,928,190,106,"YouTube (parked)",()->youtube());spot(1226,928,190,106,"Apps",()->apps());longClick(spots.get(spots.size()-1).v,"Apps",()->launcherSettings());spot(1443,928,190,106,"Files",()->files());spot(1660,928,190,106,"Phone",()->phone());
         }
 
         private DashboardGeometry geometry;
@@ -682,7 +766,7 @@ public final class MainActivity extends Activity implements LocationListener {
             geometry=new DashboardGeometry(width,height);
             setMeasuredDimension(width,height);
             measureExact(art,width,height);
-            measureAt(vinyl,geometry.bounds(1138,300,475,407));
+            measureAt(vinyl,geometry.recordBounds());
             for(Hotspot p:spots)measureAt(p.v,geometry.bounds(p.x,p.y,p.w,p.h));
             // Startup video and screen curtain are appended above the dashboard.
             for(int i=2+spots.size();i<getChildCount();i++)measureExact(getChildAt(i),width,height);
@@ -691,7 +775,7 @@ public final class MainActivity extends Activity implements LocationListener {
             DashboardGeometry g=geometry;
             if(g==null||g.width!=r-l||g.height!=b-t)g=new DashboardGeometry(r-l,b-t);
             art.layout(0,0,g.width,g.height);
-            layoutAt(vinyl,g.bounds(1138,300,475,407));
+            layoutAt(vinyl,g.recordBounds());
             for(Hotspot p:spots)layoutAt(p.v,g.bounds(p.x,p.y,p.w,p.h));
             for(int i=2+spots.size();i<getChildCount();i++)getChildAt(i).layout(0,0,g.width,g.height);
             if(debugTouch&&changed)android.util.Log.d("TriberTouch","dashboard layout "+g.width+"x"+g.height+" hotspots="+spots.size());
@@ -709,11 +793,12 @@ public final class MainActivity extends Activity implements LocationListener {
         private final Typeface normal=Typeface.create("sans-serif",Typeface.NORMAL),bold=Typeface.create("sans-serif",Typeface.BOLD);
         private Canvas c;
         private Bitmap glass,disc;
+        private final Path labelClip=new Path();
         private final RectF fullRect=new RectF(0,0,W,H),carRect=new RectF(110,126,662,494),discRect=new RectF(1148,333,1512,697),albumRect=new RectF(1265,450,1395,580);
         private final SimpleDateFormat clockFmt=new SimpleDateFormat("HH:mm",Locale.getDefault()),dateFmt=new SimpleDateFormat("EEE, d MMM",Locale.getDefault());
         private long clockMinute=-1,displayedSecond=-1,displayedDuration=-1;
         private String clockText="",dateText="",positionText="0:00",durationText="—";
-        Artwork(Context ctx){super(ctx);setLayerType(View.LAYER_TYPE_NONE,null);makeGlass();makeDisc();}
+        Artwork(Context ctx){super(ctx);setLayerType(View.LAYER_TYPE_NONE,null);makeGlass();makeDisc();labelClip.addCircle(1330,515,64,Path.Direction.CW);}
         private void rect(float x,float y,float w,float h,float r,int fill,int border){p.setStyle(Paint.Style.FILL);p.setColor(fill);if(fill!=0)c.drawRoundRect(x,y,x+w,y+h,r,r,p);if(border!=0){p.setStyle(Paint.Style.STROKE);p.setStrokeWidth(1.6f);p.setColor(border);c.drawRoundRect(x,y,x+w,y+h,r,r,p);p.setStyle(Paint.Style.FILL);}}
         private void txt(String s,float x,float y,float size,int color,boolean strong,Paint.Align align){p.setTypeface(strong?bold:normal);p.setTextSize(size);p.setStyle(Paint.Style.FILL);p.setColor(color);p.setTextAlign(align);c.drawText(s,x,y-(p.ascent()+p.descent())/2,p);}
         private void txt(String s,float x,float y,float size,int color,boolean strong){txt(s,x,y,size,color,strong,Paint.Align.LEFT);}
@@ -759,15 +844,15 @@ public final class MainActivity extends Activity implements LocationListener {
             try{disc=Bitmap.createBitmap(368,368,Bitmap.Config.ARGB_8888);c=new Canvas(disc);circle(184,184,182,0xff080b0e,0xff72787c,2);p.setStyle(Paint.Style.FILL);p.setShader(new LinearGradient(0,0,368,368,new int[]{0xff090b0e,0xff343b40,0xff0b0d0e,0xff272e33},null,Shader.TileMode.CLAMP));c.drawCircle(184,184,179,p);p.setShader(null);for(int r=174;r>64;r-=4)circle(184,184,r,0,r%3==0?0xff4a5055:0xff292f32,1.2f);circle(184,184,66,0xffbc8749,0xffffdca1,2);}
             catch(OutOfMemoryError e){disc=null;}finally{c=null;p.setShader(null);}
         }
-        private void quick(float x,String ic,String label,boolean highlighted){rect(x,945,116,92,18,highlighted?0xff33302c:PANEL2,highlighted?0xffa47f43:BORDER);icon(ic,x+38,958,40,highlighted?GOLD:MUTED);center(label,x+58,1018,19,highlighted?GOLD:MUTED,false);}
+        private void quick(float x,String ic,String label,boolean highlighted){rect(x,945,116,92,18,highlighted?0xffffd84e:PANEL2,highlighted?0xffffe480:BORDER);icon(ic,x+38,958,40,highlighted?BG:MUTED);center(label,x+58,1018,19,highlighted?BG:MUTED,false);}
         private void dock(float x,String ic,String label,boolean highlighted){rect(x,928,190,106,20,highlighted?0xff393027:PANEL2,highlighted?0xffa47f43:BORDER);icon(ic,x+74,942,42,highlighted?GOLD:WHITE);center(label,x+95,1011,24,highlighted?GOLD:WHITE,false);}
         private void line(float x,float y,float x2,float y2){p.setStyle(Paint.Style.STROKE);p.setStrokeWidth(1.7f);p.setColor(0xff747c82);c.drawLine(x,y,x2,y2,p);p.setStyle(Paint.Style.FILL);}
         private String fitted(String value,float size,float width,boolean strong){p.setTypeface(strong?bold:normal);p.setTextSize(size);if(p.measureText(value)<=width)return value;int end=p.breakText(value,true,width-p.measureText("…"),null);return value.substring(0,Math.max(0,end))+"…";}
         private void drawPanelsFallback(){rect(24,24,724,474,26,PANEL2,BORDER);rect(24,516,352,122,26,PANEL2,BORDER);rect(396,516,352,122,26,PANEL2,BORDER);rect(24,654,724,218,26,PANEL2,BORDER);rect(24,889,724,167,26,PANEL2,BORDER);rect(768,24,1128,132,26,PANEL2,BORDER);rect(768,174,1128,706,26,PANEL2,BORDER);rect(768,906,1128,150,26,PANEL2,BORDER);}
         void drawRecordLayer(Canvas cv,int w,int h){if(w<=1||h<=1)return;c=cv;c.save();c.scale(w/475f,h/407f);c.translate(-1138,-300);
-            long pos=position();c.save();c.rotate((pos%6000)*.06f,1330,515);
+            c.save();c.rotate(rotation.frame(SystemClock.uptimeMillis(),playing),1330,515);
             if(disc!=null){p.setColor(Color.WHITE);p.setStyle(Paint.Style.FILL);c.drawBitmap(disc,null,discRect,p);}else{circle(1330,515,182,0xff171b20,0xff7b8186,2);circle(1330,515,65,0xffbc8749,GOLD,2);}
-            if(albumArt!=null){Path clip=new Path();clip.addCircle(1330,515,64,Path.Direction.CW);c.save();c.clipPath(clip);p.setColor(Color.WHITE);p.setStyle(Paint.Style.FILL);c.drawBitmap(albumArt,null,albumRect,p);c.restore();circle(1330,515,65,0,GOLD,2);}else{icon("music",1309,489,42,0xff231d13);circle(1330,515,4,BG,0,1);}
+            if(albumArt!=null){c.save();c.clipPath(labelClip);p.setColor(Color.WHITE);p.setStyle(Paint.Style.FILL);c.drawBitmap(albumArt,null,albumRect,p);c.restore();circle(1330,515,65,0,GOLD,2);}else{icon("music",1309,489,42,0xff231d13);circle(1330,515,4,BG,0,1);}
             c.restore();circle(1570,334,26,0xff30383e,0xff8b959e,2);circle(1570,334,10,0xffa3adb6,0,1);path(0xff89929b,12,false,false,1570,334,1496,408,1445,470);path(0xffe2e4e6,5,false,false,1570,334,1496,408,1445,470);rect(1434,461,22,32,4,0xff30363c,0xff9199a2);
             c.restore();
         }
@@ -785,10 +870,10 @@ public final class MainActivity extends Activity implements LocationListener {
             line(442,743,442,815);txt("Mileage (full-to-full)",466,747,21,MUTED,false);txt(mileage==null?"—":num(mileage.kmPerLitre,1)+" km/L",466,790,35,WHITE,true);
             String fill=lastFill==null?"Last fill: none recorded":"Last fill: "+num(lastFill.litres,2)+" L · ₹"+num(lastFill.rupees,0);
             txt(fill,60,846,23,MUTED,false);if(pref.contains("fuel_percent"))txt("Last reported",716,846,18,MUTED,false,Paint.Align.RIGHT);
-            txt("Quick controls",56,914,22,MUTED,false);quick(54,"bt","Bluetooth",false);quick(190,"wifi","Wi-Fi",false);quick(326,"sun","Display",true);quick(462,"minus","Volume −",false);quick(598,"plus","Volume +",false);
+            txt("Quick controls",56,914,22,MUTED,false);quick(54,"bt","Bluetooth",controls.bluetoothOn);quick(190,"wifi","Wi-Fi",controls.wifiOn);quick(326,"sun","Display",false);quick(462,"minus","Volume −",false);quick(598,"plus","Volume +",false);
             rect(800,50,286,80,20,0xff383127,0xffb08c50);icon("home",824,67,48,GOLD);txt("Go home",888,91,31,WHITE,true);
             line(1122,60,1122,119);long minute=System.currentTimeMillis()/60000;if(clockMinute!=minute){clockMinute=minute;Date now=new Date();clockText=clockFmt.format(now);dateText=dateFmt.format(now);}
-            txt(clockText,1162,90,60,WHITE,true);txt(fitted(dateText,31,275,false),1403,90,31,WHITE,false);line(1692,60,1692,119);icon("wifi",1734,67,40,GOLD);icon("bt",1820,67,38,GOLD);
+            txt(clockText,1162,90,60,WHITE,true);txt(fitted(dateText,31,275,false),1403,90,31,WHITE,false);line(1692,60,1692,119);rect(1712,50,160,80,20,PANEL2,BORDER);center("Ambient",1792,90,28,GOLD,true);
             rect(800,198,278,62,22,0xff30373c,BORDER);icon("music",821,210,38,GOLD);txt(fitted(sourceLabel,27,169,true),872,229,27,WHITE,true);path(MUTED,2.5f,false,false,1050,223,1061,234,1072,223);
             txt(fitted(title,46,1040,true),800,294,46,WHITE,true);txt(fitted(artist,27,1040,false),802,340,27,MUTED,false);
             long pos=position();

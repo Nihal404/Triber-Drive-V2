@@ -115,32 +115,30 @@ tests=[
     ("Fuel history",(573,672,151,48),"Fuel history (latest 200)"),
     ("Bluetooth",(54,945,116,92)),
     ("Wi-Fi",(190,945,116,92)),
-    ("Brightness; long-press for screen curtain",(326,945,116,92)),
+    ("Brightness; long-press for screen curtain",(326,945,116,92),"Launcher brightness"),
     ("Volume down",(462,945,116,92)),
     ("Volume up",(598,945,116,92)),
-    ("Navigate home",(800,50,286,80),"Home destination"),
+    ("Navigate home",(800,50,286,80)),
     ("Clock and date; long-press for screen curtain",(1140,50,540,80)),
-    ("Wi-Fi settings",(1717,45,71,80)),
-    ("Bluetooth settings",(1802,45,71,80)),
-    ("Choose Metrolist or YouTube media source",(800,198,278,62),"Media source"),
+    ("Ambient mode",(1712,50,160,80),"Ambient mode. Tap to restore dashboard."),
+    ("Choose media source",(800,198,278,62),"Media source"),
     ("Previous track",(950,460,110,110)),
     ("Next track",(1600,460,110,110)),
     ("Play or pause",(1273,710,114,80)),
     ("Mute",(1744,712,112,76)),
     ("Music timeline",(852,814,948,50)),
     ("Maps",(792,928,190,106)),
-    ("YouTube (parked)",(1009,928,190,106),"Parked use only"),
-    ("All apps",(1226,928,190,106),"All apps"),
+    ("YouTube (parked)",(1009,928,190,106)),
+    ("Apps",(1226,928,190,106),"Essentials"),
     ("Files",(1443,928,190,106)),
     ("Phone",(1660,928,190,106)),
-    ("Navigate home",(800,50,286,80),"Home destination",True),
     ("Clock and date; long-press for screen curtain",(1140,50,540,80),"Screen curtain. Tap to restore dashboard.",True),
     ("Brightness; long-press for screen curtain",(326,945,116,92),"Screen curtain. Tap to restore dashboard.",True),
-    ("All apps",(1226,928,190,106),"Triber Drive V2",True),
+    ("Apps",(1226,928,190,106),"Triber Drive V2",True),
 ]
 try:
     for test_case in tests:
         test(*test_case)
 finally:
     print(logs())
-print("All 25 dashboard tap routes and 4 long-press routes passed.")
+print("All 24 dashboard tap routes and 3 long-press routes passed.")

@@ -14,10 +14,6 @@ import android.graphics.*;
 import android.location.*;
 import android.media.AudioManager;
 import android.media.MediaMetadataRetriever;
-import android.media.MediaMetadata;
-import android.media.session.MediaController;
-import android.media.session.MediaSessionManager;
-import android.media.session.PlaybackState;
 import android.net.Uri;
 import android.os.*;
 import android.provider.Settings;
@@ -43,12 +39,12 @@ public final class MainActivity extends Activity implements LocationListener {
     private final ExecutorService network=Executors.newSingleThreadExecutor();
     private long lastDrawSecond=-1;
     private Dashboard root;private SharedPreferences pref;
-    private AudioManager audio;private MediaSessionManager sessions;private MediaController controller;
+    private AudioManager audio;
     private LocationManager loc;private Location gps;
     private FuelStore fuelStore;private FuelStore.Entry lastFill;private FuelMath.Result mileage;
-    private boolean visible,locationSubscribed,sessionRegistered,mediaAccess,playing,weatherBusy,previewing,pendingFuelForm;
-    private String title="Connect your music",artist="Select Metrolist or YouTube",source="Auto",sourceLabel="Media source";
-    private PlaybackState playback;private long duration,positionAtUpdate,positionUpdateElapsed;private float playbackSpeed;
+    private boolean visible,locationSubscribed,playing,weatherBusy,previewing,pendingFuelForm;
+    private String title="Music controls",artist="Open a player from Media source",source="Auto",sourceLabel="Media source";
+    private long duration;
     private Bitmap albumArt;
     private int brightnessIndex=1;private final float[] brightnessLevels={.35f,.70f,1f};
     private Integer weatherTemp;private long weatherUpdated,lastWeatherAttempt;
@@ -61,16 +57,9 @@ public final class MainActivity extends Activity implements LocationListener {
             handler.postDelayed(this,pref.getBoolean("low_power",true)?83:50);
         }else{refresh();handler.postDelayed(this,locationSubscribed?5000:Math.max(1000,60000-System.currentTimeMillis()%60000));}
     }};
-    private final MediaSessionManager.OnActiveSessionsChangedListener sessionListener=list->selectSession(list);
-    private final MediaController.Callback mediaCallback=new MediaController.Callback(){
-        @Override public void onMetadataChanged(MediaMetadata m){applyMetadata(m);}
-        @Override public void onPlaybackStateChanged(PlaybackState s){applyPlayback(s);}
-        @Override public void onSessionDestroyed(){bindController(null);refreshSessions();}
-    };
-
     @Override protected void onCreate(Bundle b){
         super.onCreate(b);pref=getSharedPreferences("drive_v2",MODE_PRIVATE);welcome=new WelcomeAudio(this,pref,handler);
-        audio=(AudioManager)getSystemService(AUDIO_SERVICE);sessions=(MediaSessionManager)getSystemService(MEDIA_SESSION_SERVICE);loc=(LocationManager)getSystemService(LOCATION_SERVICE);
+        audio=(AudioManager)getSystemService(AUDIO_SERVICE);loc=(LocationManager)getSystemService(LOCATION_SERVICE);
         fuelStore=new FuelStore(this);source=pref.getString("source","Auto");
         if(pref.contains("weather_temp")){weatherTemp=pref.getInt("weather_temp",0);weatherUpdated=pref.getLong("weather_time",0);}
         root=new Dashboard(this);setContentView(root);immersive();loadFuel();
@@ -78,9 +67,9 @@ public final class MainActivity extends Activity implements LocationListener {
     }
     private void immersive(){getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_FULLSCREEN|View.SYSTEM_UI_FLAG_HIDE_NAVIGATION|View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY|View.SYSTEM_UI_FLAG_LAYOUT_STABLE|View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN|View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION);}
     @Override public void onWindowFocusChanged(boolean has){super.onWindowFocusChanged(has);if(has)immersive();}
-    @Override protected void onResume(){super.onResume();visible=true;subscribeLocation();attachSessions();scheduleDraw();if(pendingStartup){pendingStartup=false;handler.post(()->{if(visible&&!knownMoving()){if(pref.getBoolean("startup_video",false))showStartup();welcome.play(false);}});}if(pendingFuelForm){pendingFuelForm=false;handler.post(()->fuelForm());}}
-    @Override protected void onPause(){visible=false;handler.removeCallbacks(drawTick);detachSessions();unsubscribeLocation();stopStartup();hideCurtain();welcome.stop();super.onPause();}
-    @Override protected void onDestroy(){handler.removeCallbacksAndMessages(null);detachSessions();unsubscribeLocation();stopStartup();hideCurtain();welcome.stop();network.shutdown();io.execute(()->fuelStore.close());io.shutdown();super.onDestroy();}
+    @Override protected void onResume(){super.onResume();visible=true;subscribeLocation();updateMediaCard();scheduleDraw();if(pendingStartup){pendingStartup=false;handler.post(()->{if(visible&&!knownMoving()){if(pref.getBoolean("startup_video",false))showStartup();welcome.play(false);}});}if(pendingFuelForm){pendingFuelForm=false;handler.post(()->fuelForm());}}
+    @Override protected void onPause(){visible=false;handler.removeCallbacks(drawTick);unsubscribeLocation();stopStartup();hideCurtain();welcome.stop();super.onPause();}
+    @Override protected void onDestroy(){handler.removeCallbacksAndMessages(null);unsubscribeLocation();stopStartup();hideCurtain();welcome.stop();network.shutdown();io.execute(()->fuelStore.close());io.shutdown();super.onDestroy();}
     private void refresh(){if(root!=null&&curtain==null&&!previewing&&!isFinishing()&&!isDestroyed()){root.art.invalidate();root.vinyl.invalidate();}}
     private void scheduleDraw(){handler.removeCallbacks(drawTick);if(visible&&curtain==null&&!previewing)handler.post(drawTick);}
     private void message(String s){if(!isFinishing())Toast.makeText(this,s,Toast.LENGTH_SHORT).show();}
@@ -174,33 +163,19 @@ public final class MainActivity extends Activity implements LocationListener {
     private int dp(int n){return Math.round(n*getResources().getDisplayMetrics().density);}
     private void launcherSettings(){
         if(knownMoving()){message("Change launcher settings while parked.");return;}
-        String[] options={"Set home destination","Media source & access","GPS speed permission","Weather consent & refresh","Low-power animation: "+(pref.getBoolean("low_power",true)?"ON":"OFF"),"Startup video & welcome","Screen curtain / screensaver","Phone screen mirroring","Choose default Home app","System settings"};
-        new AlertDialog.Builder(this).setTitle("Triber Drive V2").setItems(options,(d,i)->{
+        String[] options={"Set home destination","Media source & controls","GPS speed permission","Weather consent & refresh","Low-power animation: "+(pref.getBoolean("low_power",true)?"ON":"OFF"),"Startup video & welcome","Screen curtain / screensaver","Phone screen mirroring","Choose default Home app","System settings"};
+        new AlertDialog.Builder(this).setTitle("Triber Drive V2 Lite").setItems(options,(d,i)->{
             switch(i){case 0:setHome();break;case 1:chooseSource();break;case 2:requestSpeed();break;case 3:weatherSettings();break;case 4:boolean low=!pref.getBoolean("low_power",true);pref.edit().putBoolean("low_power",low).apply();scheduleDraw();message("Low-power mode "+(low?"enabled":"disabled"));launcherSettings();break;case 5:startupSettings();break;case 6:curtainSettings();break;case 7:mirroringSettings();break;case 8:settings(Settings.ACTION_HOME_SETTINGS);break;case 9:settings(Settings.ACTION_SETTINGS);break;}
         }).setNegativeButton("Close",null).show();
     }
-    private void mediaSettings(){
-        if(knownMoving()){message("Grant media access while safely parked.");return;}
-        new AlertDialog.Builder(this).setTitle("Media controls").setMessage("Android requires optional notification access to read active music sessions, including Metrolist and compatible YouTube sessions. Notification contents are not stored or transmitted. Grant access, then play music in your installed app.")
-            .setNegativeButton("Cancel",null).setNeutralButton("Open player",(d,w)->openMusic()).setPositiveButton("Open settings",(d,w)->settings(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)).show();
-    }
     private void chooseSource(){
         if(knownMoving()){message("Choose your media source while safely parked.");return;}
-        String[] choices={"Auto • active player","Metrolist","YouTube","YouTube Music","Enable media access","Open selected music app"};
+        String[] choices={"Auto","Metrolist","YouTube","YouTube Music","Open selected music app","About Lite media controls"};
         new AlertDialog.Builder(this).setTitle("Media source").setItems(choices,(d,i)->{
-            if(i==4){mediaSettings();return;}if(i==5){openMusic();return;}source=new String[]{"Auto","Metrolist","YouTube","YouTube Music"}[i];pref.edit().putString("source",source).apply();refreshSessions();if(controller==null)openMusic();
+            if(i==4){openMusic();return;}
+            if(i==5){new AlertDialog.Builder(this).setTitle("Lite media controls").setMessage("No notification access. Play/pause and previous/next send standard Android media keys to the system's active player. Live song data, album art, playback state and seeking are unavailable. Select a source to open it.").setPositiveButton("OK",null).show();return;}
+            source=new String[]{"Auto","Metrolist","YouTube","YouTube Music"}[i];pref.edit().putString("source",source).apply();updateMediaCard();openMusic();
         }).setNegativeButton("Close",null).show();
-    }
-    private boolean matches(String pkg){
-        if("Auto".equals(source))return true;
-        if("Metrolist".equals(source))return pkg.equals(METRO)||pkg.equals(METRO+".debug");
-        if("YouTube".equals(source))return pkg.equals(YOUTUBE);
-        return pkg.equals(YTM);
-    }
-    private String friendly(String pkg){
-        if(pkg.startsWith(METRO))return "Metrolist";
-        if(pkg.equals(YOUTUBE))return "YouTube";if(pkg.equals(YTM))return "YouTube Music";
-        try{return getPackageManager().getApplicationLabel(getPackageManager().getApplicationInfo(pkg,0)).toString();}catch(Exception e){return "Media";}
     }
     private void openMusic(){
         if(source.equals("YouTube")){youtube();return;}
@@ -209,69 +184,23 @@ public final class MainActivity extends Activity implements LocationListener {
         if(source.equals("Auto")&&openPackage(YTM))return;
         message("Install or open your preferred music app.");
     }
-    private void attachSessions(){
-        if(sessions==null)return;
-        ComponentName listener=new ComponentName(this,SessionAccessService.class);
-        try{sessions.addOnActiveSessionsChangedListener(sessionListener,listener,handler);sessionRegistered=true;mediaAccess=true;}catch(Exception e){sessionRegistered=false;mediaAccess=false;}
-        refreshSessions();
+    private void updateMediaCard(){
+        sourceLabel=source.equals("Auto")?"Media source":source;
+        title="Music controls";artist="Media keys · no live track data";
+        playing=false;duration=0;albumArt=null;refresh();
     }
-    private void detachSessions(){
-        if(sessions!=null&&sessionRegistered){try{sessions.removeOnActiveSessionsChangedListener(sessionListener);}catch(Exception ignored){}sessionRegistered=false;}
-        bindController(null);
-    }
-    private void refreshSessions(){
-        if(sessions==null)return;
-        try{List<MediaController> list=sessions.getActiveSessions(new ComponentName(this,SessionAccessService.class));mediaAccess=true;selectSession(list);}
-        catch(Exception e){mediaAccess=false;bindController(null);}
-    }
-    private void selectSession(List<MediaController> list){
-        if(!visible)return;MediaController pick=null;
-        if(list!=null)for(MediaController m:list){if(!matches(m.getPackageName()))continue;if(pick==null)pick=m;PlaybackState s=m.getPlaybackState();if(s!=null&&s.getState()==PlaybackState.STATE_PLAYING){pick=m;break;}}
-        if(controller!=null&&pick!=null&&controller.getSessionToken().equals(pick.getSessionToken()))return;
-        bindController(pick);
-    }
-    private void bindController(MediaController m){
-        if(controller!=null){try{controller.unregisterCallback(mediaCallback);}catch(Exception ignored){}}
-        controller=m;playback=null;playing=false;duration=0;positionAtUpdate=0;albumArt=null;
-        if(m==null){sourceLabel=source.equals("Auto")?"Media source":source;title=mediaAccess?"No active media":"Connect your music";artist=mediaAccess?"Open selected player":"Tap play to enable media access";scheduleDraw();refresh();return;}
-        try{sourceLabel=friendly(m.getPackageName());m.registerCallback(mediaCallback,handler);applyMetadata(m.getMetadata());applyPlayback(m.getPlaybackState());}catch(Exception e){controller=null;}
-    }
-    private void applyMetadata(MediaMetadata m){
-        String t=m==null?null:m.getString(MediaMetadata.METADATA_KEY_TITLE),a=m==null?null:m.getString(MediaMetadata.METADATA_KEY_ARTIST);
-        title=t==null||t.isEmpty()?"Media":t;artist=a==null?"Media session":a;duration=m==null?0:Math.max(0,m.getLong(MediaMetadata.METADATA_KEY_DURATION));
-        albumArt=null;
-        if(m!=null){
-            Bitmap raw=m.getBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART);if(raw==null)raw=m.getBitmap(MediaMetadata.METADATA_KEY_ART);
-            if(raw==null)raw=m.getBitmap(MediaMetadata.METADATA_KEY_DISPLAY_ICON);
-            if(raw!=null){try{albumArt=Bitmap.createScaledBitmap(raw,160,160,true);}catch(Exception ignored){}}
-        }refresh();
-    }
-    private void applyPlayback(PlaybackState s){
-        playback=s;playing=s!=null&&s.getState()==PlaybackState.STATE_PLAYING;positionAtUpdate=s==null?0:Math.max(0,s.getPosition());positionUpdateElapsed=s==null?0:s.getLastPositionUpdateTime();playbackSpeed=s==null?0:s.getPlaybackSpeed();scheduleDraw();refresh();
-    }
-    private long position(){long pos=positionAtUpdate;if(playing&&positionUpdateElapsed>0)pos+=Math.max(0,Math.round((SystemClock.elapsedRealtime()-positionUpdateElapsed)*playbackSpeed));return duration>0?Math.min(pos,duration):pos;}
+    private long position(){return 0;}
     private void media(int command){
-        if(controller==null){if(!mediaAccess){mediaSettings();return;}message("No active media session. Open your player first.");openMusic();return;}
+        if(audio==null){message("Media controls unavailable.");return;}
+        int key=command==0?KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE:command<0?KeyEvent.KEYCODE_MEDIA_PREVIOUS:KeyEvent.KEYCODE_MEDIA_NEXT;
         try{
-            long supported=playback==null?0:playback.getActions();
-            long needed=command<0?PlaybackState.ACTION_SKIP_TO_PREVIOUS:command>0?PlaybackState.ACTION_SKIP_TO_NEXT:playing?PlaybackState.ACTION_PAUSE|PlaybackState.ACTION_PLAY_PAUSE:PlaybackState.ACTION_PLAY|PlaybackState.ACTION_PLAY_PAUSE;
-            if(supported!=0&&(supported&needed)==0){message("This player does not expose that media action.");return;}
-            MediaController.TransportControls c=controller.getTransportControls();
-            if(command==0){if(playing)c.pause();else c.play();}else if(command<0)c.skipToPrevious();else c.skipToNext();
-            message("Media command sent.");
-        }catch(RuntimeException e){message("Media action unavailable.");}
+            audio.dispatchMediaKeyEvent(new KeyEvent(KeyEvent.ACTION_DOWN,key));
+            audio.dispatchMediaKeyEvent(new KeyEvent(KeyEvent.ACTION_UP,key));
+            message("Media key sent. Start a compatible player if there is no response.");
+        }catch(Exception e){message("Media action unavailable. Open the music player.");}
     }
-    private void seek(float f){
-        if(controller==null||duration<=0){message("Start a compatible music session before seeking.");return;}
-        if(playback!=null&&playback.getActions()!=0&&(playback.getActions()&PlaybackState.ACTION_SEEK_TO)==0){message("Seeking is not supported by this player.");return;}
-        try{long target=(long)(Math.max(0,Math.min(1,f))*duration);controller.getTransportControls().seekTo(target);message("Seek requested: "+time(target));}
-        catch(RuntimeException e){message("Seeking not supported.");}
-    }
-    private void showSeekDialog(){
-        if(controller==null||duration<=0){seek(0);return;}
-        SeekBar slider=new SeekBar(this);slider.setMax(1000);slider.setProgress((int)Math.min(1000,Math.round(1000.0*position()/duration)));
-        new AlertDialog.Builder(this).setTitle("Seek in current track").setView(slider).setNegativeButton("Cancel",null).setPositiveButton("Seek",(d,w)->seek(slider.getProgress()/1000f)).show();
-    }
+    private void seek(float f){message("Seeking is available in your music app (Lite does not read live track data).");}
+    private void showSeekDialog(){seek(0); }
 
     private boolean hasGpsPermission(){return checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION)==PackageManager.PERMISSION_GRANTED||checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION)==PackageManager.PERMISSION_GRANTED;}
     private void requestSpeed(){
@@ -787,7 +716,7 @@ public final class MainActivity extends Activity implements LocationListener {
             rect(1273,710,114,80,40,GOLD,0);icon(playing?"pause":"play",1311,732,38,0xff18130a);
             boolean muted=false;try{muted=audio.isStreamMute(AudioManager.STREAM_MUSIC);}catch(Exception ignored){}rect(1744,712,112,76,18,PANEL2,BORDER);icon(muted?"mute":"vol",1780,729,40,muted?GOLD:MUTED);
             if(pos/1000!=displayedSecond){displayedSecond=pos/1000;positionText=time(pos);}if(duration!=displayedDuration){displayedDuration=duration;durationText=duration>0?time(duration):"—";}
-            txt(positionText,800,819,22,MUTED,false);txt(durationText,1860,819,22,MUTED,false,Paint.Align.RIGHT);rect(852,839,948,8,4,0xff52595f,0);if(duration>0){float done=948*Math.min(1f,(float)pos/duration);if(done>0)rect(852,839,done,8,4,GOLD,0);circle(852+done,843,8,GOLD,0,1);}
+            txt("—",800,819,22,MUTED,false);txt("—",1860,819,22,MUTED,false,Paint.Align.RIGHT);rect(852,839,948,8,4,0xff52595f,0);if(duration>0){float done=948*Math.min(1f,(float)pos/duration);if(done>0)rect(852,839,done,8,4,GOLD,0);circle(852+done,843,8,GOLD,0,1);}
             dock(792,"pin","Maps",false);dock(1009,"youtube","YouTube",false);dock(1226,"apps","Apps",true);dock(1443,"files","Files",false);dock(1660,"phone","Phone",false);
             c.restore();
         }

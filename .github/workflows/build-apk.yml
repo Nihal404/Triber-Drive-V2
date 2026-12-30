@@ -46,13 +46,14 @@ jobs:
           set -e
           test -n "$ANDROID_HOME"
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-35" "build-tools;34.0.0"
-      - name: Test fuel accounting, welcome cooldown and dashboard geometry
+      - name: Test fuel accounting, welcome cooldown, dashboard geometry and control coverage
         run: |
           mkdir -p /tmp/fuel-test
           javac -d /tmp/fuel-test app/src/main/java/com/nihal/triberdrive/FuelMath.java tests/FuelMathTest.java app/src/main/java/com/nihal/triberdrive/WelcomeCooldown.java tests/WelcomeCooldownTest.java app/src/main/java/com/nihal/triberdrive/DashboardGeometry.java tests/DashboardGeometryTest.java
           java -cp /tmp/fuel-test FuelMathTest
           java -cp /tmp/fuel-test WelcomeCooldownTest
           java -cp /tmp/fuel-test DashboardGeometryTest
+          python3 tests/check_dashboard_contract.py
       - name: Assemble and check 20 MB limit
         run: gradle --no-daemon --stacktrace :app:verifyDebugApkSize
       - name: Verify APK signature and checksum
@@ -99,6 +100,6 @@ jobs:
             gh release create "$TAG" "deliverable/$APK" deliverable/SHA256.txt \
               --target "$GITHUB_SHA" --prerelease --latest=false \
               --title "Triber Drive V2 Full $VERSION" \
-              --notes "Full-feature test build with dashboard measurement/touch correction and notification-based media metadata. Sideloading may require Google Play Protect review. Build signature and size checks passed. Debug-signed APK for voluntary parked-device testing; real Android touch behavior and car compatibility still require verification. Future debug builds may use a different signing certificate. Keep the stock launcher installed."
+              --notes "Full-feature test build with dashboard measurement/touch correction, clear action feedback, optional-GPS fuel logging and notification-based media metadata. Sideloading may require Google Play Protect review. Build signature and size checks passed. Debug-signed APK for voluntary parked-device testing; real Android touch behavior and car compatibility still require verification. Future debug builds may use a different signing certificate. Keep the stock launcher installed."
           fi
           gh release view "$TAG" --json url,assets

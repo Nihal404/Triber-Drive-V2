@@ -34,7 +34,7 @@ import java.util.*;
 import java.util.concurrent.*;
 
 public final class MainActivity extends Activity implements LocationListener {
-    private static final int LOC_REQUEST=501,FUEL_LOC_REQUEST=502,CSV_REQUEST=503,CURTAIN_PHOTO_REQUEST=504,WELCOME_AUDIO_REQUEST=505;
+    private static final int LOC_REQUEST=501,FUEL_LOC_REQUEST=502,CSV_REQUEST=503,CURTAIN_PHOTO_REQUEST=504,WELCOME_AUDIO_REQUEST=505,BROWSE_FILE_REQUEST=506;
     private static final float W=DashboardGeometry.W,H=DashboardGeometry.H;
     private static final int BG=0xff080a0c,PANEL=0xc923292e,PANEL2=0xff242b31,BORDER=0xff626b73,WHITE=0xfffafafa,MUTED=0xffb8bfc5,DIM=0xff929da6,GOLD=0xffffc46a;
     private static final String METRO="com.metrolist.music",YOUTUBE="com.google.android.youtube",YTM="com.google.android.apps.youtube.music";
@@ -84,33 +84,74 @@ public final class MainActivity extends Activity implements LocationListener {
     private void refresh(){if(root!=null&&curtain==null&&!previewing&&!isFinishing()&&!isDestroyed()){root.art.invalidate();root.vinyl.invalidate();}}
     private void scheduleDraw(){handler.removeCallbacks(drawTick);if(visible&&curtain==null&&!previewing)handler.post(drawTick);}
     private void message(String s){if(!isFinishing())Toast.makeText(this,s,Toast.LENGTH_SHORT).show();}
-    private void open(Intent i){try{startActivity(i);}catch(Exception e){message("Not supported by this head unit.");}}
-    private void settings(String action){open(new Intent(action));}
-    private boolean openPackage(String name){Intent i=getPackageManager().getLaunchIntentForPackage(name);if(i==null)return false;open(i);return true;}
+    private boolean tryOpen(Intent intent){
+        try{startActivity(intent);return true;}catch(RuntimeException e){return false;}
+    }
+    private void open(Intent i){if(!tryOpen(i))message("Not supported by this head unit.");}
+    private void settings(String action){
+        if(knownMoving()){message("Change system settings while safely parked.");return;}
+        if(tryOpen(new Intent(action)))return;
+        if(!Settings.ACTION_SETTINGS.equals(action)&&tryOpen(new Intent(Settings.ACTION_SETTINGS))){
+            message("Specific settings unavailable; opened system settings.");return;
+        }
+        message("System settings unavailable on this head unit.");
+    }
+    private boolean openPackage(String name){
+        try{Intent i=getPackageManager().getLaunchIntentForPackage(name);return i!=null&&tryOpen(i);}
+        catch(RuntimeException e){return false;}
+    }
     private void wifi(){settings(Settings.ACTION_WIFI_SETTINGS);}
     private void bluetooth(){settings(Settings.ACTION_BLUETOOTH_SETTINGS);}
     private void brightness(){brightnessIndex=(brightnessIndex+1)%brightnessLevels.length;WindowManager.LayoutParams p=getWindow().getAttributes();p.screenBrightness=brightnessLevels[brightnessIndex];getWindow().setAttributes(p);message("Launcher brightness: "+Math.round(p.screenBrightness*100)+"%");refresh();}
-    private void volume(int direction){try{audio.adjustStreamVolume(AudioManager.STREAM_MUSIC,direction,AudioManager.FLAG_SHOW_UI);refresh();}catch(Exception e){message("Volume unavailable");}}
+    private void volume(int direction){
+        try{
+            if(audio==null||audio.isVolumeFixed()){message("Use the head unit's own volume controls.");return;}
+            audio.adjustStreamVolume(AudioManager.STREAM_MUSIC,direction,AudioManager.FLAG_SHOW_UI);
+            if(direction==AudioManager.ADJUST_TOGGLE_MUTE)message(audio.isStreamMute(AudioManager.STREAM_MUSIC)?"Media muted":"Media unmuted");
+            else message("Media volume: "+audio.getStreamVolume(AudioManager.STREAM_MUSIC)+"/"+audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC));
+            refresh();
+        }catch(RuntimeException e){message("Volume unavailable on this head unit.");}
+    }
     private void mute(){volume(AudioManager.ADJUST_TOGGLE_MUTE);}
     private void maps(String destination){
         if(destination!=null&&!destination.trim().isEmpty()){
             Intent direct=new Intent(Intent.ACTION_VIEW,Uri.parse("google.navigation:q="+Uri.encode(destination)));direct.setPackage("com.google.android.apps.maps");
-            try{startActivity(direct);return;}catch(Exception ignored){}
-            open(new Intent(Intent.ACTION_VIEW,Uri.parse("geo:0,0?q="+Uri.encode(destination))));
-        }else if(!openPackage("com.google.android.apps.maps"))open(new Intent(Intent.ACTION_VIEW,Uri.parse("geo:0,0")));
+            if(tryOpen(direct)||tryOpen(new Intent(Intent.ACTION_VIEW,Uri.parse("geo:0,0?q="+Uri.encode(destination)))))return;
+        }else if(openPackage("com.google.android.apps.maps")||tryOpen(new Intent(Intent.ACTION_VIEW,Uri.parse("geo:0,0"))))return;
+        message("No compatible navigation app found. Install or select one from Apps.");
     }
     private void setHome(){
+        if(knownMoving()){message("Set the home destination while safely parked.");return;}
         EditText input=new EditText(this);input.setSingleLine(true);input.setHint("Home address or place");input.setText(pref.getString("home",""));
-        new AlertDialog.Builder(this).setTitle("Home destination").setMessage("Stored locally on this device. Set while parked.").setView(input).setNegativeButton("Cancel",null).setPositiveButton("Save",(d,w)->{pref.edit().putString("home",input.getText().toString().trim()).apply();message("Home destination saved");}).show();
+        new AlertDialog.Builder(this).setTitle("Home destination").setMessage("Stored locally on this device. Set while parked.").setView(input).setNegativeButton("Cancel",null).setPositiveButton("Save",(d,w)->{String value=input.getText().toString().trim();pref.edit().putString("home",value).apply();message(value.isEmpty()?"Home destination cleared.":"Home destination saved.");}).show();
     }
     private void goHome(){String home=pref.getString("home","");if(home.isEmpty())setHome();else maps(home);}
     private boolean knownMoving(){return freshGps(5000)&&gps.hasSpeed()&&gps.getSpeed()>1.4f;}
     private void youtube(){
         if(knownMoving()){message("YouTube is for parked use only.");return;}
-        new AlertDialog.Builder(this).setTitle("Parked use only").setMessage("Open YouTube only when safely parked.").setNegativeButton("Cancel",null).setPositiveButton("Open",(d,w)->{if(!openPackage(YOUTUBE))message("YouTube not installed.");}).show();
+        new AlertDialog.Builder(this).setTitle("Parked use only").setMessage("Open YouTube only when safely parked.").setNegativeButton("Cancel",null).setPositiveButton("Open",(d,w)->{if(knownMoving()){message("YouTube is for parked use only.");return;}if(!openPackage(YOUTUBE))message("YouTube not installed or unavailable.");}).show();
     }
-    private void files(){if(openPackage("com.google.android.documentsui")||openPackage("com.android.documentsui"))return;Intent i=new Intent(Intent.ACTION_OPEN_DOCUMENT);i.addCategory(Intent.CATEGORY_OPENABLE);i.setType("*/*");open(i);}
-    private void phone(){open(new Intent(Intent.ACTION_DIAL));}
+    private void files(){
+        if(knownMoving()){message("Browse files only while safely parked.");return;}
+        if(openPackage("com.google.android.documentsui")||openPackage("com.android.documentsui"))return;
+        pickFile("*/*",BROWSE_FILE_REQUEST);
+    }
+    private void viewPickedFile(Uri uri){
+        if(knownMoving()){message("Open files only while safely parked.");return;}
+        try{
+            if(!"content".equals(uri.getScheme())){message("Unsupported file location.");return;}
+            String mime=getContentResolver().getType(uri);
+            Intent view=new Intent(Intent.ACTION_VIEW).setDataAndType(uri,mime==null?"*/*":mime).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            view.setClipData(ClipData.newRawUri("Selected file",uri));
+            if(!tryOpen(view))message("No compatible app can open this file.");
+        }catch(RuntimeException e){message("Cannot open the selected file.");}
+    }
+    private void phone(){
+        if(knownMoving()){message("Open the dialer only while safely parked.");return;}
+        if(tryOpen(new Intent(Intent.ACTION_DIAL,Uri.parse("tel:")))||tryOpen(new Intent(Intent.ACTION_DIAL)))return;
+        new AlertDialog.Builder(this).setTitle("Phone").setMessage("No Android dialer was found. If the head unit has a vendor Bluetooth Phone app, select it from Apps.")
+            .setNegativeButton("Close",null).setPositiveButton("Open Apps",(d,w)->apps()).show();
+    }
     private void apps(){
         if(knownMoving()){message("Open all apps while parked.");return;}
         Intent q=new Intent(Intent.ACTION_MAIN);q.addCategory(Intent.CATEGORY_LAUNCHER);ArrayList<ResolveInfo> all=new ArrayList<>();
@@ -135,14 +176,16 @@ public final class MainActivity extends Activity implements LocationListener {
         if(knownMoving()){message("Change launcher settings while parked.");return;}
         String[] options={"Set home destination","Media source & access","GPS speed permission","Weather consent & refresh","Low-power animation: "+(pref.getBoolean("low_power",true)?"ON":"OFF"),"Startup video & welcome","Screen curtain / screensaver","Phone screen mirroring","Choose default Home app","System settings"};
         new AlertDialog.Builder(this).setTitle("Triber Drive V2").setItems(options,(d,i)->{
-            switch(i){case 0:setHome();break;case 1:chooseSource();break;case 2:requestSpeed();break;case 3:weatherSettings();break;case 4:pref.edit().putBoolean("low_power",!pref.getBoolean("low_power",true)).apply();scheduleDraw();break;case 5:startupSettings();break;case 6:curtainSettings();break;case 7:mirroringSettings();break;case 8:settings(Settings.ACTION_HOME_SETTINGS);break;case 9:settings(Settings.ACTION_SETTINGS);break;}
+            switch(i){case 0:setHome();break;case 1:chooseSource();break;case 2:requestSpeed();break;case 3:weatherSettings();break;case 4:boolean low=!pref.getBoolean("low_power",true);pref.edit().putBoolean("low_power",low).apply();scheduleDraw();message("Low-power mode "+(low?"enabled":"disabled"));launcherSettings();break;case 5:startupSettings();break;case 6:curtainSettings();break;case 7:mirroringSettings();break;case 8:settings(Settings.ACTION_HOME_SETTINGS);break;case 9:settings(Settings.ACTION_SETTINGS);break;}
         }).setNegativeButton("Close",null).show();
     }
     private void mediaSettings(){
+        if(knownMoving()){message("Grant media access while safely parked.");return;}
         new AlertDialog.Builder(this).setTitle("Media controls").setMessage("Android requires optional notification access to read active music sessions, including Metrolist and compatible YouTube sessions. Notification contents are not stored or transmitted. Grant access, then play music in your installed app.")
-            .setNegativeButton("Cancel",null).setPositiveButton("Open settings",(d,w)->settings(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)).show();
+            .setNegativeButton("Cancel",null).setNeutralButton("Open player",(d,w)->openMusic()).setPositiveButton("Open settings",(d,w)->settings(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)).show();
     }
     private void chooseSource(){
+        if(knownMoving()){message("Choose your media source while safely parked.");return;}
         String[] choices={"Auto • active player","Metrolist","YouTube","YouTube Music","Enable media access","Open selected music app"};
         new AlertDialog.Builder(this).setTitle("Media source").setItems(choices,(d,i)->{
             if(i==4){mediaSettings();return;}if(i==5){openMusic();return;}source=new String[]{"Auto","Metrolist","YouTube","YouTube Music"}[i];pref.edit().putString("source",source).apply();refreshSessions();if(controller==null)openMusic();
@@ -208,13 +251,39 @@ public final class MainActivity extends Activity implements LocationListener {
     }
     private long position(){long pos=positionAtUpdate;if(playing&&positionUpdateElapsed>0)pos+=Math.max(0,Math.round((SystemClock.elapsedRealtime()-positionUpdateElapsed)*playbackSpeed));return duration>0?Math.min(pos,duration):pos;}
     private void media(int command){
-        if(controller==null){if(!mediaAccess){mediaSettings();return;}openMusic();return;}
-        try{MediaController.TransportControls c=controller.getTransportControls();if(command==0){if(playing)c.pause();else c.play();}else if(command<0)c.skipToPrevious();else c.skipToNext();}catch(Exception e){message("Media action unavailable.");}
+        if(controller==null){if(!mediaAccess){mediaSettings();return;}message("No active media session. Open your player first.");openMusic();return;}
+        try{
+            long supported=playback==null?0:playback.getActions();
+            long needed=command<0?PlaybackState.ACTION_SKIP_TO_PREVIOUS:command>0?PlaybackState.ACTION_SKIP_TO_NEXT:playing?PlaybackState.ACTION_PAUSE|PlaybackState.ACTION_PLAY_PAUSE:PlaybackState.ACTION_PLAY|PlaybackState.ACTION_PLAY_PAUSE;
+            if(supported!=0&&(supported&needed)==0){message("This player does not expose that media action.");return;}
+            MediaController.TransportControls c=controller.getTransportControls();
+            if(command==0){if(playing)c.pause();else c.play();}else if(command<0)c.skipToPrevious();else c.skipToNext();
+            message("Media command sent.");
+        }catch(RuntimeException e){message("Media action unavailable.");}
     }
-    private void seek(float f){if(controller==null||duration<=0)return;try{controller.getTransportControls().seekTo((long)(Math.max(0,Math.min(1,f))*duration));}catch(Exception e){message("Seeking not supported");}}
+    private void seek(float f){
+        if(controller==null||duration<=0){message("Start a compatible music session before seeking.");return;}
+        if(playback!=null&&playback.getActions()!=0&&(playback.getActions()&PlaybackState.ACTION_SEEK_TO)==0){message("Seeking is not supported by this player.");return;}
+        try{long target=(long)(Math.max(0,Math.min(1,f))*duration);controller.getTransportControls().seekTo(target);message("Seek requested: "+time(target));}
+        catch(RuntimeException e){message("Seeking not supported.");}
+    }
+    private void showSeekDialog(){
+        if(controller==null||duration<=0){seek(0);return;}
+        SeekBar slider=new SeekBar(this);slider.setMax(1000);slider.setProgress((int)Math.min(1000,Math.round(1000.0*position()/duration)));
+        new AlertDialog.Builder(this).setTitle("Seek in current track").setView(slider).setNegativeButton("Cancel",null).setPositiveButton("Seek",(d,w)->seek(slider.getProgress()/1000f)).show();
+    }
 
     private boolean hasGpsPermission(){return checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION)==PackageManager.PERMISSION_GRANTED||checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION)==PackageManager.PERMISSION_GRANTED;}
-    private void requestSpeed(){if(!hasGpsPermission())requestPermissions(new String[]{Manifest.permission.ACCESS_FINE_LOCATION,Manifest.permission.ACCESS_COARSE_LOCATION},LOC_REQUEST);else if(loc!=null&&!loc.isProviderEnabled(LocationManager.GPS_PROVIDER))settings(Settings.ACTION_LOCATION_SOURCE_SETTINGS);else subscribeLocation();}
+    private void requestSpeed(){
+        if(knownMoving()){message("GPS speed is approximate: "+speed()+" km/h");return;}
+        if(!hasGpsPermission()){requestPermissions(new String[]{Manifest.permission.ACCESS_FINE_LOCATION,Manifest.permission.ACCESS_COARSE_LOCATION},LOC_REQUEST);return;}
+        showGpsStatus();
+    }
+    private void showGpsStatus(){
+        subscribeLocation();
+        String status=loc==null?"No Android location service is available on this head unit.":!locationSubscribed?"No enabled location provider. Enable location in Android settings.":freshGps(6000)&&gps.hasSpeed()?"Approximate GPS speed: "+speed()+" km/h.":"Waiting for a fresh speed-capable location fix. Move to an open area when safe; network-only fixes may not include speed.";
+        new AlertDialog.Builder(this).setTitle("GPS speed").setMessage(status).setNegativeButton("Close",null).setPositiveButton("Location settings",(d,w)->settings(Settings.ACTION_LOCATION_SOURCE_SETTINGS)).show();
+    }
     private void subscribeLocation(){
         if(locationSubscribed||loc==null||!hasGpsPermission())return;
         try{if(loc.isProviderEnabled(LocationManager.GPS_PROVIDER)){loc.requestLocationUpdates(LocationManager.GPS_PROVIDER,2000,0,this);locationSubscribed=true;Location last=loc.getLastKnownLocation(LocationManager.GPS_PROVIDER);if(last!=null)gps=last;}}catch(Exception ignored){}
@@ -222,17 +291,26 @@ public final class MainActivity extends Activity implements LocationListener {
         maybeWeather(false);
     }
     private void unsubscribeLocation(){if(loc!=null&&locationSubscribed){try{loc.removeUpdates(this);}catch(Exception ignored){}}locationSubscribed=false;}
-    @Override public void onRequestPermissionsResult(int req,String[] p,int[] results){super.onRequestPermissionsResult(req,p,results);if(visible&&(req==LOC_REQUEST||req==FUEL_LOC_REQUEST))subscribeLocation();if(req==FUEL_LOC_REQUEST){if(visible)handler.post(()->fuelForm());else pendingFuelForm=true;}}
+    @Override public void onRequestPermissionsResult(int req,String[] p,int[] results){
+        super.onRequestPermissionsResult(req,p,results);
+        if(visible&&(req==LOC_REQUEST||req==FUEL_LOC_REQUEST))subscribeLocation();
+        if(req==LOC_REQUEST&&visible&&!knownMoving()){
+            if(hasGpsPermission())showGpsStatus();
+            else new AlertDialog.Builder(this).setTitle("GPS speed").setMessage("Location permission is not granted. Speed and location-based weather cannot be read. Fuel logging is still available without location.").setNegativeButton("Close",null).setPositiveButton("App settings",(d,w)->open(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,Uri.parse("package:"+getPackageName())))).show();
+        }
+        if(req==FUEL_LOC_REQUEST){if(visible)handler.post(()->fuelForm());else pendingFuelForm=true;}
+    }
     @Override public void onLocationChanged(Location l){gps=l;if(curtain!=null&&knownMoving())hideCurtain();refresh();maybeWeather(false);}
-    @Override public void onProviderEnabled(String p){if(visible)subscribeLocation();}
-    @Override public void onProviderDisabled(String p){gps=null;refresh();}
+    @Override public void onProviderEnabled(String p){if(visible){unsubscribeLocation();subscribeLocation();}}
+    @Override public void onProviderDisabled(String p){gps=null;if(visible){unsubscribeLocation();subscribeLocation();}refresh();}
     @Override public void onStatusChanged(String p,int s,Bundle b){}
     private boolean freshGps(long ms){if(gps==null)return false;long age=(SystemClock.elapsedRealtimeNanos()-gps.getElapsedRealtimeNanos())/1000000;return age>=0&&age<=ms;}
     private String speed(){return freshGps(6000)&&gps.hasSpeed()?String.valueOf(Math.round(gps.getSpeed()*3.6f)):"—";}
 
     private void weatherSettings(){
+        if(knownMoving()){message("Change weather settings while safely parked.");return;}
         String message=pref.getBoolean("weather_consent",false)?"Weather is enabled. Approximately rounded coordinates are sent to Open-Meteo only when the foreground cache needs refreshing.":"Enable weather? Approximate GPS coordinates (rounded to ~1 km) will be sent to Open-Meteo. Results are cached for 45 minutes. No background request.";
-        new AlertDialog.Builder(this).setTitle("Weather").setMessage(message).setNegativeButton("Close",null).setNeutralButton("Disable",(d,w)->{pref.edit().putBoolean("weather_consent",false).remove("weather_temp").remove("weather_time").apply();weatherTemp=null;weatherUpdated=0;refresh();}).setPositiveButton("Enable / refresh",(d,w)->{pref.edit().putBoolean("weather_consent",true).apply();if(!hasGpsPermission())requestSpeed();else maybeWeather(true);}).show();
+        new AlertDialog.Builder(this).setTitle("Weather").setMessage(message).setNegativeButton("Close",null).setNeutralButton("Disable",(d,w)->{pref.edit().putBoolean("weather_consent",false).remove("weather_temp").remove("weather_time").apply();weatherTemp=null;weatherUpdated=0;refresh();message("Weather disabled.");}).setPositiveButton("Enable / refresh",(d,w)->{pref.edit().putBoolean("weather_consent",true).apply();refresh();if(!hasGpsPermission()){requestSpeed();return;}subscribeLocation();if(!freshGps(120000)){message("Weather enabled; waiting for location.");return;}if(weatherBusy){message("Weather refresh already running.");return;}message("Refreshing weather…");maybeWeather(true);}).show();
     }
     private void maybeWeather(boolean force){
         if(!visible||curtain!=null||network.isShutdown()||!pref.getBoolean("weather_consent",false)||weatherBusy||!freshGps(120000))return;
@@ -249,7 +327,7 @@ public final class MainActivity extends Activity implements LocationListener {
                     double value=new JSONObject(buffer.toString("UTF-8")).getJSONObject("current").getDouble("temperature_2m");if(value>=-100&&value<=100)temp=(int)Math.round(value);
                 }
             }catch(Exception ignored){}finally{if(connection!=null)connection.disconnect();}
-            final Integer result=temp;handler.post(()->{weatherBusy=false;if(result!=null&&pref.getBoolean("weather_consent",false)){weatherTemp=result;weatherUpdated=System.currentTimeMillis();pref.edit().putInt("weather_temp",result).putLong("weather_time",weatherUpdated).apply();}refresh();});
+            final Integer result=temp;handler.post(()->{weatherBusy=false;if(result!=null&&pref.getBoolean("weather_consent",false)){weatherTemp=result;weatherUpdated=System.currentTimeMillis();pref.edit().putInt("weather_temp",result).putLong("weather_time",weatherUpdated).apply();if(force&&visible)message("Weather updated.");}else if(force&&visible&&pref.getBoolean("weather_consent",false))message("Weather unavailable. Check internet or try again later.");refresh();});
         });
     }
     private String weatherValue(){return weatherTemp==null||!pref.getBoolean("weather_consent",false)?"—":weatherTemp+"°";}
@@ -263,7 +341,7 @@ public final class MainActivity extends Activity implements LocationListener {
     private double read(EditText e){return Double.parseDouble(e.getText().toString().trim());}
     private String num(double d,int precision){return String.format(Locale.US,"%."+precision+"f",d);}
     private void fuelMenu(){if(knownMoving()){message("Fuel log can be edited while parked.");return;}new AlertDialog.Builder(this).setTitle("Fuel & mileage").setItems(new String[]{"Log new refill","Fuel history & mileage","Set reported fuel level","Export CSV to phone / share"},(d,i)->{switch(i){case 0:startFuel();break;case 1:history();break;case 2:manualGauge();break;case 3:export();break;}}).setNegativeButton("Close",null).show();}
-    private void startFuel(){if(knownMoving()){message("Log fuel while parked.");return;}if(!hasGpsPermission()){requestPermissions(new String[]{Manifest.permission.ACCESS_FINE_LOCATION,Manifest.permission.ACCESS_COARSE_LOCATION},FUEL_LOC_REQUEST);}else{subscribeLocation();fuelForm();}}
+    private void startFuel(){if(knownMoving()){message("Log fuel while parked.");return;}if(hasGpsPermission())subscribeLocation();fuelForm();}
     private void manualGauge(){
         if(knownMoving()){message("Edit fuel level while parked.");return;}
         LinearLayout b=formBox();EditText n=numberField(b,"Reported fuel level (0–100%)",pref.contains("fuel_percent")?String.valueOf(pref.getInt("fuel_percent",0)):"");
@@ -273,7 +351,7 @@ public final class MainActivity extends Activity implements LocationListener {
     private void fuelForm(){
         if(isFinishing()||!visible||knownMoving())return;LinearLayout b=formBox();TextView info=new TextView(this);info.setText("Fill in the actual pump receipt and odometer. GPS coordinates are saved locally if a fresh fix is available. When no pump name is entered, the Android location-name service may use the network to look up a nearby address.");b.addView(info);
         EditText litres=numberField(b,"Fuel filled (litres)",""),rupees=numberField(b,"Amount paid (₹)",""),odo=numberField(b,"Current odometer (km)",lastFill==null?"":num(lastFill.odometer,1));
-        EditText place=new EditText(this);place.setHint("Place / petrol pump name (optional)");place.setSingleLine(true);b.addView(place);TextView gpsHint=new TextView(this);gpsHint.setText("GPS: will attach a recent fix on Save if available");b.addView(gpsHint);
+        EditText place=new EditText(this);place.setHint("Place / petrol pump name (optional)");place.setSingleLine(true);b.addView(place);TextView gpsHint=new TextView(this);gpsHint.setText(hasGpsPermission()?"GPS: will attach a recent fix on Save if available":"GPS: optional; enable location from the GPS tile before logging if desired.");b.addView(gpsHint);
         CheckBox full=new CheckBox(this);full.setText("Filled tank completely (full-to-full calculation)");b.addView(full);
         ScrollView scroll=new ScrollView(this);scroll.addView(b);
         AlertDialog dialog=new AlertDialog.Builder(this).setTitle("Log fuel refill").setView(scroll).setNegativeButton("Cancel",null).setPositiveButton("Save",null).create();
@@ -311,6 +389,7 @@ public final class MainActivity extends Activity implements LocationListener {
     private void export(){if(knownMoving()){message("Export only while parked.");return;}Intent i=new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("text/csv").putExtra(Intent.EXTRA_TITLE,"Triber_Fuel_History.csv");try{startActivityForResult(i,CSV_REQUEST);}catch(Exception e){message("File export unavailable");}}
     @Override protected void onActivityResult(int request,int result,Intent data){
         super.onActivityResult(request,result,data);if(result!=RESULT_OK||data==null||data.getData()==null)return;Uri uri=data.getData();
+        if(request==BROWSE_FILE_REQUEST){viewPickedFile(uri);return;}
         if(request==CURTAIN_PHOTO_REQUEST){importCurtainPhoto(uri);return;}
         if(request==WELCOME_AUDIO_REQUEST){importWelcomeAudio(uri);return;}
         if(request!=CSV_REQUEST)return;
@@ -343,8 +422,8 @@ public final class MainActivity extends Activity implements LocationListener {
                 case 1:chooseCooldown();break;
                 case 2:chooseVoice();break;
                 case 3:pickFile("audio/*",WELCOME_AUDIO_REQUEST);break;
-                case 4:welcome.play(true);break;
-                case 5:welcome.stop();break;
+                case 4:message("Starting voice preview…");welcome.play(true);break;
+                case 5:welcome.stop();message("Welcome audio stopped.");break;
             }
         }).setNegativeButton("Close",null).show();
     }
@@ -406,8 +485,8 @@ public final class MainActivity extends Activity implements LocationListener {
         if(Build.VERSION.SDK_INT>=26)splash.setAudioFocusRequest(AudioManager.AUDIOFOCUS_NONE);
         root.addView(splash,new FrameLayout.LayoutParams(-1,-1));
         splash.setOnCompletionListener(mp->stopStartup());
-        splash.setOnErrorListener((mp,what,extra)->{stopStartup();return true;});
-        splash.setOnClickListener(v->stopStartup());
+        splash.setOnErrorListener((mp,what,extra)->{stopStartup();message("Startup animation unavailable.");return true;});
+        splash.setOnClickListener(v->stopStartup());splash.setOnTouchListener((v,e)->{if(e.getActionMasked()==MotionEvent.ACTION_UP)v.performClick();return true;});
         splash.setOnPreparedListener(mp->{mp.setVolume(0,0);if(splash!=null)splash.start();});
         splash.setVideoURI(Uri.parse("android.resource://"+getPackageName()+"/"+R.raw.boot_animation));
         splash.start();
@@ -543,21 +622,39 @@ public final class MainActivity extends Activity implements LocationListener {
         Dashboard(Context ctx){super(ctx);setBackgroundColor(BG);art=new Artwork(ctx);addView(art,new LayoutParams(-1,-1));vinyl=new View(ctx){@Override protected void onDraw(Canvas c){super.onDraw(c);art.drawRecordLayer(c,getWidth(),getHeight());}};addView(vinyl,new LayoutParams(1,1));buildSpots();}
         private class Hotspot{View v;float x,y,w,h;Hotspot(View view,float a,float b,float c,float d){v=view;x=a;y=b;w=c;h=d;}}
         private void spot(float x,float y,float w,float h,String label,Runnable click){
-            Button b=new Button(MainActivity.this);b.setText("");b.setContentDescription(label);android.graphics.drawable.StateListDrawable feedback=new android.graphics.drawable.StateListDrawable();feedback.addState(new int[]{android.R.attr.state_pressed},new android.graphics.drawable.ColorDrawable(0x22FFFFFF));feedback.addState(new int[]{},new android.graphics.drawable.ColorDrawable(Color.TRANSPARENT));b.setBackground(feedback);b.setStateListAnimator(null);b.setElevation(0);b.setPadding(0,0,0,0);b.setMinWidth(0);b.setMinHeight(0);b.setMinimumWidth(0);b.setMinimumHeight(0);b.setOnClickListener(v->{if(debugTouch)android.util.Log.d("TriberTouch","clicked "+label);click.run();});spots.add(new Hotspot(b,x,y,w,h));addView(b,new LayoutParams(1,1));
+            Button b=new Button(MainActivity.this);b.setText("");b.setContentDescription(label);android.graphics.drawable.StateListDrawable feedback=new android.graphics.drawable.StateListDrawable();feedback.addState(new int[]{android.R.attr.state_pressed},new android.graphics.drawable.ColorDrawable(0x22FFFFFF));feedback.addState(new int[]{},new android.graphics.drawable.ColorDrawable(Color.TRANSPARENT));b.setBackground(feedback);b.setStateListAnimator(null);b.setElevation(0);b.setPadding(0,0,0,0);b.setMinWidth(0);b.setMinHeight(0);b.setMinimumWidth(0);b.setMinimumHeight(0);b.setOnClickListener(v->runAction("clicked",label,click));spots.add(new Hotspot(b,x,y,w,h));addView(b,new LayoutParams(1,1));
         }
+        private void runAction(String kind,String label,Runnable action){
+            if(debugTouch)android.util.Log.d("TriberTouch",kind+" "+label);
+            try{action.run();}catch(RuntimeException e){
+                if(debugTouch)android.util.Log.w("TriberTouch","action failed "+label+" "+e.getClass().getSimpleName());
+                message("Action unavailable: "+label);
+            }
+        }
+        private void longClick(View view,String label,Runnable action){view.setOnLongClickListener(v->{runAction("long-clicked",label,action);return true;});}
+        private float seekTapFraction=-1f;
         void hideForIntro(boolean hide){art.setVisibility(hide?INVISIBLE:VISIBLE);vinyl.setVisibility(hide?INVISIBLE:VISIBLE);for(Hotspot h:spots)h.v.setVisibility(hide?INVISIBLE:VISIBLE);}
         private void buildSpots(){
             spot(24,516,352,122,"GPS speed, enable location",()->requestSpeed());spot(396,516,352,122,"Weather settings",()->weatherSettings());
             spot(24,654,724,218,"Fuel and mileage options",()->fuelMenu());
             spot(398,672,161,48,"Log fuel refill",()->startFuel());spot(573,672,151,48,"Fuel history",()->history());
-            spot(54,945,116,92,"Bluetooth",()->bluetooth());spot(190,945,116,92,"Wi-Fi",()->wifi());spot(326,945,116,92,"Brightness; long-press for screen curtain",()->brightness());spots.get(spots.size()-1).v.setOnLongClickListener(v->{showCurtain();return true;});spot(462,945,116,92,"Volume down",()->volume(AudioManager.ADJUST_LOWER));spot(598,945,116,92,"Volume up",()->volume(AudioManager.ADJUST_RAISE));
-            spot(800,50,286,80,"Navigate home",()->goHome());spots.get(spots.size()-1).v.setOnLongClickListener(v->{setHome();return true;});
-            spot(1140,50,540,80,"Clock and date; long-press for screen curtain",()->{});spots.get(spots.size()-1).v.setOnLongClickListener(v->{showCurtain();return true;});
+            spot(54,945,116,92,"Bluetooth",()->bluetooth());spot(190,945,116,92,"Wi-Fi",()->wifi());spot(326,945,116,92,"Brightness; long-press for screen curtain",()->brightness());longClick(spots.get(spots.size()-1).v,"Brightness; long-press for screen curtain",()->showCurtain());spot(462,945,116,92,"Volume down",()->volume(AudioManager.ADJUST_LOWER));spot(598,945,116,92,"Volume up",()->volume(AudioManager.ADJUST_RAISE));
+            spot(800,50,286,80,"Navigate home",()->goHome());longClick(spots.get(spots.size()-1).v,"Navigate home",()->setHome());
+            spot(1140,50,540,80,"Clock and date; long-press for screen curtain",()->settings(Settings.ACTION_DATE_SETTINGS));longClick(spots.get(spots.size()-1).v,"Clock and date; long-press for screen curtain",()->showCurtain());
             spot(1717,45,71,80,"Wi-Fi settings",()->wifi());spot(1802,45,71,80,"Bluetooth settings",()->bluetooth());
             spot(800,198,278,62,"Choose Metrolist or YouTube media source",()->chooseSource());spot(950,460,110,110,"Previous track",()->media(-1));spot(1600,460,110,110,"Next track",()->media(1));
             spot(1273,710,114,80,"Play or pause",()->media(0));spot(1744,712,112,76,"Mute",()->mute());
-            View progress=new View(MainActivity.this);progress.setContentDescription("Music timeline");progress.setFocusable(true);progress.setOnTouchListener((v,event)->{if(event.getAction()==MotionEvent.ACTION_UP){seek(event.getX()/Math.max(1,v.getWidth()));v.performClick();}return true;});progress.setOnClickListener(v->{});spots.add(new Hotspot(progress,852,814,948,50));addView(progress,new LayoutParams(1,1));
-            spot(792,928,190,106,"Maps",()->maps(null));spot(1009,928,190,106,"YouTube (parked)",()->youtube());spot(1226,928,190,106,"All apps",()->apps());spots.get(spots.size()-1).v.setOnLongClickListener(v->{launcherSettings();return true;});spot(1443,928,190,106,"Files",()->files());spot(1660,928,190,106,"Phone",()->phone());
+            View progress=new View(MainActivity.this);progress.setContentDescription("Music timeline");progress.setFocusable(true);
+            progress.setOnTouchListener((v,event)->{
+                int action=event.getActionMasked();
+                if(action==MotionEvent.ACTION_DOWN){v.setPressed(true);return true;}
+                if(action==MotionEvent.ACTION_CANCEL){seekTapFraction=-1f;v.setPressed(false);return true;}
+                if(action==MotionEvent.ACTION_UP){seekTapFraction=Math.max(0f,Math.min(1f,event.getX()/Math.max(1,v.getWidth())));v.setPressed(false);v.performClick();}
+                return true;
+            });
+            progress.setOnClickListener(v->{final float fraction=seekTapFraction;seekTapFraction=-1f;runAction("clicked","Music timeline",()->{if(fraction>=0)seek(fraction);else showSeekDialog();});});
+            spots.add(new Hotspot(progress,852,814,948,50));addView(progress,new LayoutParams(1,1));
+            spot(792,928,190,106,"Maps",()->maps(null));spot(1009,928,190,106,"YouTube (parked)",()->youtube());spot(1226,928,190,106,"All apps",()->apps());longClick(spots.get(spots.size()-1).v,"All apps",()->launcherSettings());spot(1443,928,190,106,"Files",()->files());spot(1660,928,190,106,"Phone",()->phone());
         }
 
         private DashboardGeometry geometry;

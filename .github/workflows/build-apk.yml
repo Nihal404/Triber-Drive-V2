@@ -1,4 +1,4 @@
-name: Build Triber Drive V2 Lite APK
+name: Build Triber Drive V2 APK
 on:
   workflow_dispatch:
   push:
@@ -13,13 +13,14 @@ on:
 
 concurrency:
   group: lite-main-apk-${{ github.ref }}
-  cancel-in-progress: false
+  cancel-in-progress: true
 
 permissions:
   contents: read
 
 jobs:
   build:
+    if: github.ref == 'refs/heads/main'
     name: Compile and validate debug APK
     runs-on: ubuntu-24.04
     timeout-minutes: 20
@@ -60,17 +61,15 @@ jobs:
         shell: bash
         run: |
           mkdir -p deliverable
-          cp app/build/outputs/apk/debug/app-debug.apk deliverable/Triber_Drive_V2_Lite-debug.apk
-          "$ANDROID_HOME/build-tools/34.0.0/apksigner" verify --print-certs deliverable/Triber_Drive_V2_Lite-debug.apk
-          "$ANDROID_HOME/build-tools/34.0.0/aapt" dump xmltree deliverable/Triber_Drive_V2_Lite-debug.apk AndroidManifest.xml > /tmp/lite-manifest.txt
-          if grep -q "BIND_NOTIFICATION_LISTENER_SERVICE" /tmp/lite-manifest.txt; then echo "Unexpected notification listener"; exit 1; fi
+          cp app/build/outputs/apk/debug/app-debug.apk deliverable/Triber_Drive_V2-debug.apk
+          "$ANDROID_HOME/build-tools/34.0.0/apksigner" verify --print-certs deliverable/Triber_Drive_V2-debug.apk
           cd deliverable
-          sha256sum Triber_Drive_V2_Lite-debug.apk > SHA256.txt
-          wc -c Triber_Drive_V2_Lite-debug.apk
+          sha256sum Triber_Drive_V2-debug.apk > SHA256.txt
+          wc -c Triber_Drive_V2-debug.apk
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: Triber-Drive-V2-Lite-APK
+          name: Triber-Drive-V2-APK
           path: deliverable/
           if-no-files-found: error
           retention-days: 14
@@ -82,10 +81,10 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          VERSION=$(sed -n "s/^[[:space:]]*versionName '\\([^']*\\)'.*/\\1/p" app/build.gradle)
-          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-lite)?$ ]]
+          VERSION=$(awk -F"'" '/^[[:space:]]*versionName /{print $2}' app/build.gradle)
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
           TAG="v$VERSION"
-          APK="Triber_Drive_V2_Lite-debug.apk"
+          APK="Triber_Drive_V2-debug.apk"
           (cd deliverable && sha256sum -c SHA256.txt)
           if gh release view "$TAG" >/dev/null 2>&1; then
             EXISTING_SHA=$(gh api "repos/$GH_REPO/git/ref/tags/$TAG" --jq ".object.sha")
@@ -101,7 +100,7 @@ jobs:
           else
             gh release create "$TAG" "deliverable/$APK" deliverable/SHA256.txt \
               --target "$GITHUB_SHA" --prerelease --latest=false \
-              --title "Triber Drive V2 Lite $VERSION" \
-              --notes "Privacy-reduced test build with dashboard measurement/touch correction, clear action feedback, optional-GPS fuel logging, standard media keys and no notification listener. Live track data and seeking are not available. Build signature and size checks passed. Debug-signed APK for voluntary parked-device testing; real Android touch behavior and car compatibility still require verification. Future debug builds may use a different signing certificate. Keep the stock launcher installed."
+              --title "Triber Drive V2 $VERSION" \
+              --notes "Single official launcher test build with dashboard measurement/touch correction, clear action feedback, optional-GPS fuel logging, optional session metadata and basic media-key fallback. Sideloading may require Google Play Protect review. Build signature and size checks passed. Debug-signed APK for voluntary parked-device testing; real Android touch behavior and car compatibility still require verification. Future debug builds may use a different signing certificate. Keep the stock launcher installed."
           fi
           gh release view "$TAG" --json url,assets

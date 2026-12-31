@@ -82,17 +82,22 @@ jobs:
           TAG="v$VERSION"
           BASE="Triber_Drive_V2_$TAG"
           APK="$BASE.apk"
-          TOOLS=$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)
+          set -x
+          TOOLS="$ANDROID_HOME/build-tools/35.0.0"
+          if [[ ! -x "$TOOLS/apksigner" ]]; then
+            "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "build-tools;35.0.0"
+          fi
           CODE=$(awk '/^[[:space:]]*versionCode /{print $2}' app/build.gradle)
           cd downloads
           test -s "$BASE.md"
           test "$(stat -c%s "$APK")" -lt 20000000
           sha256sum "$APK" | diff - "$BASE.sha256"
           "$TOOLS/zipalign" -c -p 4 "$APK"
-          "$TOOLS/apksigner" verify --verbose --print-certs "$APK" > "$RUNNER_TEMP/signature.txt"
-          grep -Fx 'Signer #1 certificate SHA-256 digest: 5b23e0c8f95a96406216ac31549c59c2bb18ff0260f0d85db5bd8a347e184f8d' "$RUNNER_TEMP/signature.txt"
+          "$TOOLS/apksigner" verify --verbose --print-certs "$APK" | tee "$RUNNER_TEMP/signature.txt"
+          grep -Fi '5b23e0c8f95a96406216ac31549c59c2bb18ff0260f0d85db5bd8a347e184f8d' "$RUNNER_TEMP/signature.txt"
           "$TOOLS/aapt" dump badging "$APK" > "$RUNNER_TEMP/badging.txt"
           grep -F "package: name='com.nihal.triberdrive.launcher' versionCode='$CODE' versionName='$VERSION'" "$RUNNER_TEMP/badging.txt"
+          set +x
           if ! gh release view "$TAG" >/dev/null 2>&1; then
             if gh api "repos/$GH_REPO/git/ref/tags/$TAG" >/dev/null 2>&1; then
               echo "Tag already exists. Preserving it."

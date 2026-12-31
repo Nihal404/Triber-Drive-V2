@@ -1,0 +1,44 @@
+name: Publish verified Triber Drive v2.2.0
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/publish-v2-2-0.yml']
+permissions:
+  contents: write
+jobs:
+  publish:
+    if: github.repository == 'Nihal404/Triber-Drive-V2' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 4
+    steps:
+      - name: Check the tag, signature and existing release asset before publishing
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: Nihal404/Triber-Drive-V2
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(gh api repos/$GH_REPO/git/ref/tags/v2.2.0 --jq '.object.sha')" = '2ebdff8a3cfeeedd302aaa9ea0c770f8365a47f2'
+          test "$(gh api repos/$GH_REPO/releases/tags/v2.2.0 --jq '.id')" = 504637208
+          gh release view v2.2.0 --json isDraft,isPrerelease,assets | jq -e '
+            .isDraft == false and .isPrerelease == true and
+            ([.assets[].name | select(endswith(".apk"))] == ["Triber_Drive_V2-debug.apk"])'
+          gh release download v2.2.0 -p Triber_Drive_V2-debug.apk
+          echo '1ce22338cefd3c961cbfb227d6b03fb647cb3ae20c4633329dc6ec3d98b8c770  Triber_Drive_V2-debug.apk' | sha256sum -c -
+          signer=$(find "$ANDROID_HOME/build-tools" -name apksigner -type f | sort -V | tail -1)
+          "$signer" verify --verbose Triber_Drive_V2-debug.apk
+          cat > notes.md <<'NOTES'
+          Download **Triber_Drive_V2-debug.apk** from Assets to try the full launcher. This is a debug-signed build for parked testing. Keep the original launcher installed. A different signing key can prevent in-place updates. Export any fuel records before removing an older installation.
+
+          ### Dashboard changes
+
+          - Adjust launcher brightness from an overlay and open Ambient mode beside the clock.
+          - See which Wi-Fi and Bluetooth radios are on. Direct switching depends on Android and the head unit.
+          - Send Home to Google Maps and open YouTube without a second prompt. The motion check remains in place. Use video only when parked.
+          - Follow compatible music players and keep the smaller vinyl clear of the track information.
+          - Hold an icon to move it between Essentials and Hidden apps.
+
+          The build and checksum were verified. Simulated dashboard checks do not establish performance or hardware compatibility on a specific car.
+          NOTES
+          gh release edit v2.2.0 --prerelease=false --latest --notes-file notes.md
+          gh api repos/$GH_REPO/releases/latest --jq '.tag_name' | grep -Fx v2.2.0

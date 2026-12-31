@@ -7,7 +7,7 @@ import time
 import xml.etree.ElementTree as ET
 
 p = argparse.ArgumentParser()
-p.add_argument("--package", default="com.nihal.triberdrive.v2")
+p.add_argument("--package", default="com.nihal.triberdrive.launcher")
 p.add_argument("--serial")
 args = p.parse_args()
 base = ["adb"] + (["-s", args.serial] if args.serial else [])
@@ -122,6 +122,7 @@ tests=[
     ("Clock and date; long-press for screen curtain",(1140,50,540,80)),
     ("Ambient mode",(1712,50,160,80),"Ambient mode. Tap to restore dashboard."),
     ("Choose media source",(800,198,278,62),"Media source"),
+    ("Drive Music Lite",(1550,196,302,66),"Drive Music"),
     ("Previous track",(950,460,110,110)),
     ("Next track",(1600,460,110,110)),
     ("Play or pause",(1273,710,114,80)),

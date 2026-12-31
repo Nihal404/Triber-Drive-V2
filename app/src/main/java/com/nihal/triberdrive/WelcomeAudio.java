@@ -5,15 +5,10 @@ import android.content.SharedPreferences;
 import android.media.AudioAttributes;
 import android.media.MediaPlayer;
 import android.os.Build;
-import android.os.Handler;
 import android.os.SystemClock;
 import android.provider.Settings;
-import android.speech.tts.TextToSpeech;
-import android.speech.tts.Voice;
 import android.widget.Toast;
 import java.io.File;
-import java.util.Locale;
-import java.util.Set;
 
 /** No background service or audio focus takeover. Owns only the startup announcement. */
 final class WelcomeAudio {
@@ -24,13 +19,12 @@ final class WelcomeAudio {
     static final int CUSTOM = 3;
     private final Activity activity;
     private final SharedPreferences pref;
-    private final Handler handler;
     private MediaPlayer player;
-    private TextToSpeech tts;
     private int generation;
-    WelcomeAudio(Activity a, SharedPreferences p, Handler h) { activity=a; pref=p; handler=h; if(!pref.contains("voice_enabled"))pref.edit().putBoolean("voice_enabled",pref.getInt("voice",0)>0).apply(); }
+    WelcomeAudio(Activity a, SharedPreferences p) { activity=a; pref=p; }
     File customFile() { return new File(activity.getFilesDir(), "welcome_audio"); }
-    boolean enabled() { return pref.getBoolean("voice_enabled", pref.getInt("voice",0)>0); }
+    boolean running(){return player!=null;}
+    boolean enabled() { return pref.getBoolean("voice_enabled", true); }
     int source() { return Math.max(1, Math.min(CUSTOM,pref.getInt("voice",1))); }
     int minutes() { return Math.max(0, Math.min(60,pref.getInt("voice_cooldown",10))); }
     private int boot() {
@@ -55,12 +49,9 @@ final class WelcomeAudio {
         return WelcomeCooldown.remaining(now,elapsed,b,previousWall,previousElapsed,previousBoot,minutes());
     }
     private void mark(long wall,long elapsed,int boot) {
-        // Synchronous only for a tiny, rare rate-limit record, to survive immediate power loss.
+        // Avoid blocking ribbon frames on flash writes during startup.
         pref.edit().putLong("welcome_last_wall",wall).putLong("welcome_last_elapsed",elapsed)
-            .putInt("welcome_last_boot",boot).commit();
-    }
-    private void markPlayed(boolean preview) {
-        if(!preview) mark(System.currentTimeMillis(),SystemClock.elapsedRealtime(),boot());
+            .putInt("welcome_last_boot",boot).apply();
     }
     private AudioAttributes attributes() {
         return new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA)
@@ -71,48 +62,34 @@ final class WelcomeAudio {
         if(!preview&&(!enabled()||remaining()>0))return;
         stop();
         final int token=generation, selected=source();
-        if(selected==CUSTOM) {
-            if(!customFile().isFile()){if(preview)message("Import a welcome audio file first.");return;}
-            try{
-                MediaPlayer p=new MediaPlayer();player=p;
-                p.setAudioAttributes(attributes());
-                p.setDataSource(customFile().getAbsolutePath());
-                p.setOnPreparedListener(mp->{
-                    if(token!=generation||player!=mp)return;
-                    if(mp.getDuration()<=0||mp.getDuration()>30000){stop();message("Welcome audio must be 30 seconds or shorter.");return;}
-                    try{mp.start();markPlayed(preview);}catch(Exception e){stop();message("Welcome audio unavailable.");}
-                });
-                p.setOnCompletionListener(mp->{if(player==mp)stop();});
-                p.setOnErrorListener((mp,what,extra)->{if(player==mp){stop();if(preview)message("Cannot play this file.");}return true;});
-                p.prepareAsync();
-            }catch(Exception e){stop();if(preview)message("Cannot play this file.");}
-            return;
-        }
-        tts=new TextToSpeech(activity,status->handler.post(()->{
-            if(token!=generation||tts==null)return;
-            if(status!=TextToSpeech.SUCCESS){stop();if(preview)message("Offline speech unavailable.");return;}
-            try {
-                boolean local=false;
-                Set<Voice> voices=tts.getVoices();
-                if(voices!=null)for(Voice voice:voices){
-                    if(Locale.ENGLISH.getLanguage().equals(voice.getLocale().getLanguage())&&!voice.isNetworkConnectionRequired()
-                        &&tts.setVoice(voice)==TextToSpeech.SUCCESS){local=true;break;}
+        if(selected==CUSTOM&&!customFile().isFile()){message("Import a welcome audio file first.");return;}
+        try{
+            MediaPlayer p=new MediaPlayer();
+            player=p;
+            p.setAudioAttributes(attributes());
+            if(selected==CUSTOM)p.setDataSource(customFile().getAbsolutePath());
+            else {
+                int id=selected==1?R.raw.welcome_seatbelts:R.raw.welcome_takeoff;
+                try(android.content.res.AssetFileDescriptor fd=activity.getResources().openRawResourceFd(id)){
+                    if(fd==null)throw new java.io.IOException("Missing recording");
+                    p.setDataSource(fd.getFileDescriptor(),fd.getStartOffset(),fd.getLength());
                 }
-                if(!local){stop();if(preview)message("Install an offline English TTS voice.");return;}
-                tts.setAudioAttributes(attributes());
-                tts.setOnUtteranceProgressListener(new android.speech.tts.UtteranceProgressListener(){
-                    @Override public void onStart(String id){}
-                    @Override public void onDone(String id){handler.post(()->{if(token==generation)stop();});}
-                    @Override public void onError(String id){handler.post(()->{if(token==generation){stop();if(preview)message("Offline speech playback failed.");}});}
-                });
-                if(tts.speak(PHRASES[selected-1],TextToSpeech.QUEUE_FLUSH,null,"triber-welcome")==TextToSpeech.SUCCESS)markPlayed(preview);
-                else {stop();if(preview)message("Offline speech could not start.");}
-            }catch(Exception e){stop();if(preview)message("Offline speech unavailable.");}
-        }));
+            }
+            p.setOnPreparedListener(mp->{
+                if(token!=generation||player!=mp)return;
+                try{
+                    if(mp.getDuration()<=0||mp.getDuration()>30000){stop();message("Check the welcome recording length.");return;}
+                    mp.start();
+                    if(!preview)mark(System.currentTimeMillis(),SystemClock.elapsedRealtime(),boot());
+                }catch(RuntimeException e){stop();message("Welcome audio unavailable.");}
+            });
+            p.setOnCompletionListener(mp->{if(player==mp)stop();});
+            p.setOnErrorListener((mp,what,extra)->{if(player==mp){stop();message("Cannot play welcome recording.");}return true;});
+            p.prepareAsync();
+        }catch(Exception e){stop();message("Could not open welcome recording.");}
     }
     void stop(){
         generation++;
-        if(player!=null){try{player.release();}catch(Exception ignored){}player=null;}
-        if(tts!=null){try{tts.stop();tts.shutdown();}catch(Exception ignored){}tts=null;}
+        if(player!=null){try{player.release();}catch(RuntimeException ignored){}player=null;}
     }
 }

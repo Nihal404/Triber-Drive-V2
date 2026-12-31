@@ -6,3 +6,7 @@ local.properties
 *.iml
 *.jks
 *.keystore
+/tests/robo/out/
+/tests/robo/*.jar
+/tests/robo/*.png
+/tests/robo/libs/

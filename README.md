@@ -1,15 +1,36 @@
 # Triber Drive V2 — Android launcher
 
 Approved V2 dark frosted-glass concept for Nihal's 2026 Renault Triber, 10-inch landscape head unit.
-V1 is unchanged. V2 is a separate installable package ID (com.nihal.triberdrive.v2), so it does not overwrite V1.
 
-## One application, one APK
+## Triber Drive 2.4.0
 
-`main` is the only maintained application and APK release branch. Version 2.2.0 uses the original `com.nihal.triberdrive.v2` package with the complete dashboard, fuel, media, weather and customization feature set. Basic media keys and optional session metadata coexist in this one APK. Separate variant builds are retired. Download the APK from GitHub Releases only once CI successfully builds and publishes it.
+[**Download Triber Drive v2.4.0 for Android**](https://github.com/Nihal404/Triber-Drive-V2/releases/download/v2.4.0/Triber_Drive_V2_v2.4.0.apk) · [Release notes](https://github.com/Nihal404/Triber-Drive-V2/releases/tag/v2.4.0) · [APK in the repository](downloads/Triber_Drive_V2_v2.4.0.apk)
 
-## Dashboard update 2.2.0
+Install over the locally signed 2.3.0 build. This package has a new version code and retains that build's settings and fuel history. Keep the original vehicle launcher installed.
 
-- Tap **Display** for a live 5–100% launcher brightness slider. Use **Use system** to follow Android again. The app remembers the launcher level and leaves system brightness alone.
+### Drive Music Lite
+
+Open **Drive Music** on the dashboard while parked. This independent GPLv3 adaptation uses queue and foreground playback policies from Metrolist. See NOTICE for upstream files and revision. There is one APK.
+
+- **Play files from USB or device** uses the Android file picker. Pick one or multiple audio files. The device must have a document provider that exposes the drive. Up to 200 tracks are stored as file references. The saved queue can be reopened while the drive is present and read permission is available. No audio is copied into the APK.
+- **Saved queue** allows selecting a track. During local playback, tap Drive Music for shuffle, repeat and Stop. The foreground service owns playback. Back, the curtain and closing the picker leave playback running. Audio focus loss may pause playback. Stop, force stop, disconnecting storage or powering off can end it.
+- **Metrolist · search & play** invokes the installed Metrolist client. **Browse library** connects to its Android media browser when the client permits it. Denied access, empty content and older releases may require opening Metrolist. Grant **Media source → Media access & track details** only if you want to trust this launcher to access sessions via notification access. The launcher does not read or save other notification contents.
+- For external Metrolist, disable **Stop music on task clear** under Playback when available. Android Back inside another app is controlled by that app. If playback stops on Back, return via Home. Online music, login, and account state are handled by Metrolist. This APK includes no independent YouTube streaming client.
+- The vinyl follows the local player directly. Other apps use Android media sessions when available. If track details are unavailable, Android's music-active signal can animate the record without identifying a track. This can include other media sounds. Test on the stereo with a familiar local file and a compatible music app.
+- Rebuild with Gradle as described below. The operating copy should be signed by the owner for future installs. No private signing key is included.
+
+### Startup and quick controls
+
+This full APK uses `com.nihal.triberdrive.launcher` and its own signing key. It can coexist with the previous GitHub build. Fuel history and preferences stay in the original install. Keep that app and the factory launcher until testing is complete.
+
+- Hold **Apps** and open **Startup video & welcome**. **Smooth ribbons** draws two paths directly on the Android canvas and starts the six-second animation at the first frame. Tapping skips the intro. The optional video uses 720p at 30 fps.
+- As the default Home app, the launcher can play on fresh process launch and detected wake. A normal return from Maps skips the intro. Test on the actual firmware because a stereo can turn off its panel without reporting sleep to Android.
+- **Welcome voice settings** lets you select either bundled offline Captain Nihal recording or your own audio. The automatic voice cooldown defaults to ten minutes. Use **Test animation + welcome** to bypass the cooldown for a preview.
+- Use **Display → Enable sync** to grant system brightness control. The slider works locally without permission. Manual brightness requires confirmation if adaptive brightness is active.
+- Volume buttons change Android media volume directly by default. Hold **Apps → Volume controls** for alternative modes or **Check device**. Verify that the vehicle amplifier tracks Android volume before relying on these controls.
+
+## Dashboard controls
+
 - **Bluetooth** and **Wi-Fi** show yellow when the Android adapter reports on. Direct switching depends on firmware. On stock Android, expect the compact Wi-Fi panel from Android 10, Nearby devices permission from Android 12, and a Bluetooth enable prompt or manual Quick Settings switch from Android 13. No full settings page opens from either tile. A vendor-only Bluetooth module may have no Android adapter.
 - **Go home** asks Google Maps for driving navigation to the label Home. Verify the destination on the first trip. The launcher does not prompt for or read an address. Maps manages account, location and destination resolution.
 - **Ambient** next to the clock shows time, date and available music information. Tap anywhere or press Back to return. The separate long-press screen curtain still supports a photo.
@@ -19,7 +40,7 @@ V1 is unchanged. V2 is a separate installable package ID (com.nihal.triberdrive.
 
 ## Build and verification
 
-- The project builds one APK. The repository workflow creates its own debug key on a fresh runner, so a CI build and a local build may have different certificates.
+- The project builds one APK. The release workflow verifies the signed package in downloads. Development builds have separate debug keys.
 - For an optional local build, open the project in Android Studio using a JDK 17, SDK 35, and a Gradle distribution compatible with Android Gradle Plugin 8.7.3 (Gradle 8.9). Build debug. A Gradle wrapper is not included; generate it locally if desired. The target is API 34; provisional minimum API 23, but actual head-unit firmware must be inspected.
 - With compatible installed Gradle from project root: `gradle :app:verifyDebugApkSize`. On Windows, use `gradle.bat :app:verifyDebugApkSize` if required. This assembles the debug APK and fails if its size is at or above 20,000,000 bytes. Release counterpart: `gradle :app:verifyReleaseApkSize` (release signing separate). Release build enables R8 and resource shrinking.
 - Only install as a normal app on a parked, authorized device after verifying firmware and backups. Keep the original launcher installed/enabled and test recovery before selecting this one as default.
@@ -32,7 +53,7 @@ V1 is unchanged. V2 is a separate installable package ID (com.nihal.triberdrive.
 - Dark simulated glass cards, champagne-gold accents, same two-column layout and large touch controls. Clock and date are horizontal. Normalized 1920x1080 coordinate canvas scales to actual available landscape space.
 - Optimized silver 2026 Triber artwork, sourced from generated design reference. Actual car color remained unspecified.
 - Background glass material is precomposed once at 960x540 (2 MiB ARGB); record texture is separately cached at 368x368 (~0.52 MiB). No actual live blur.
-- Vinyl is a separate clipped native view, 12 FPS in default low-power mode and 20 FPS in normal mode only during active playback. Main dashboard progress redraws once per media second; clock updates on minute boundaries, location/weather/metadata changes redraw on events. No frame loop while paused. Foreground media callbacks and GPS unsubscribe on pause. Foreground location update interval approximately 2 s if GPS exists. No background service for GPS, no continuous trip recording. Weather and database use separate workers; weather caches for 45 minutes with failure backoff.
+- Vinyl is a separate clipped native view, up to 20 FPS in default low-power mode and 30 FPS in normal mode only during active playback. Main dashboard progress redraws once per media second; clock updates on minute boundaries, location/weather/metadata changes redraw on events. No frame loop while paused. Foreground media callbacks and GPS unsubscribe on pause. Foreground location update interval approximately 2 s if GPS exists. No background service for GPS, no continuous trip recording. Weather and database use separate workers; weather caches for 45 minutes with failure backoff.
 
 ### Real media controller
 - Choose Auto or an installed player. The launcher launches installed players and controls exposed Android MediaSessions through optional notification-listener access. No Meta/YouTube API reverse engineering, no download, no bundled music, no ad bypass, no embedded music provider.
@@ -51,7 +72,7 @@ V1 is unchanged. V2 is a separate installable package ID (com.nihal.triberdrive.
 ### Weather / settings / boot experience
 - Weather is opt-in: enable from tile or settings. Approximate lat/lon rounded to two decimal places sent over HTTPS to Open-Meteo only during foreground refresh; no background location sharing. Cached result refresh target 45 min; stale label when >2 hours. No fake weather/fuel/media data in actual app.
 - Map/file/phone shortcuts use Android intents; OEM radio/Bluetooth/CAN integrations depend on specific firmware. Launcher-window brightness, music volume and mute.
-- Independent startup animation and welcome-voice toggles (default OFF for a new install). Silent intro at first process start; manual preview is independent. Welcome audio sources: two optional offline English TTS phrases or a locally imported compatible audio file up to 5 MiB/30 seconds. User voice is not bundled. Automatic welcome cooldown defaults to 10 minutes, adjustable to 0/1/3/5/10/15/20/30/60 minutes; last automatic playback timestamp is persisted, monotonic time on the same identified boot and wall time across reboots. Explicit manual preview does not affect the automatic cooldown. This is not a verified ignition-linked customization; vendor boot/import and suspend/resume need hardware testing.
+- Startup animation and welcome voice each default to ON. Custom audio can be up to 5 MiB and 30 seconds. Automatic welcome cooldown defaults to 10 minutes, adjustable to 0/1/3/5/10/15/20/30/60 minutes; last automatic playback timestamp is persisted, monotonic time on the same identified boot and wall time across reboots. Explicit manual preview does not affect the automatic cooldown. This is not a verified ignition-linked customization; vendor boot/import and suspend/resume need hardware testing.
 - Screen curtain: long-press clock or Display, or activate in launcher settings while parked. Black screen or user-selected photo, imported locally as a downsampled JPEG (max edge approximately 1280 pixels), fit center. Static in-app cover, tap or Back to close, closes when launcher pauses or GPS reports movement; no audio pause command, screen-off action or persistent overlay. Dashboard redraw and weather refresh stop while active. Background playback depends on the media app.
 - Phone mirroring: launcher settings allow choosing and opening an installed compatible receiver app; likely receiver labels are prioritized, not guaranteed. Parked-use confirmation and known-motion check. No built-in wireless receiver or protected video bypass; hardware compatibility and receiver app support are required.
 - YouTube is blocked when recent GPS indicates motion. App drawer/fuel editing blocked on known movement. GPS cannot establish that a stationary vehicle is safely parked, so use only when parked.
@@ -82,7 +103,7 @@ Local pure-Java geometry regression checks passed for six viewport sizes; the An
 
 ## Direct APK releases
 
-[GitHub Releases](https://github.com/Nihal404/Triber-Drive-V2/releases) is the permanent download location after successful builds. On `main`, CI runs the regression tests, assembles the APK, checks the 20 MB limit, verifies its signature, computes its SHA-256 and then publishes a version-tagged **prerelease** with the APK itself and checksum. It does not publish an empty release or an unbuilt APK. If the version tag already exists for a different commit, increment the version rather than replacing its assets. Download requires account access to this private repository. A debug-signed APK is suitable for testing; stable update-compatible production signing requires a separately managed release key. An incorrect or unverified installer should not be bypassed.
+[GitHub Releases](https://github.com/Nihal404/Triber-Drive-V2/releases) hosts one installable APK per release. CI checks the matching signed package in downloads, validates its SHA-256, certificate, version, package ID, alignment and size, and compares the published APK with the original. Development builds without a matching signed APK are not published. Use a new version for each release.
 
 ## V2.1.2 button-action audit
 

@@ -1,0 +1,12 @@
+Triber Drive 2.4 with Drive Music Lite, modified 2026-12-31.
+Unofficial adaptation. No endorsement by Metrolist contributors or Renault.
+Metrolist contributors, GNU GPL version 3, see LICENSE.
+https://github.com/MetrolistGroup/Metrolist/tree/9e40007a2044c3a39d93bd3c50acb0702d4fc9d9
+Adapted to Java in DriveQueue and DriveMusicService from
+shared/src/commonMain/kotlin/com/metrolist/shared/playback/{MusicQueue,OfflineQueue}.kt
+androidApp/src/main/kotlin/com/metrolist/android/playback/{AutomotiveQueuePolicy,PlaybackServiceLifetime}.kt
+Uses user-selected content URIs, a bounded queue, history-preserving shuffle, repeat,
+and independent Android service lifetime. Streaming is handled by an installed Metrolist
+using Android's MediaBrowser service and public search intents.
+The corresponding source for this combined program is distributed under GPL v3.
+Third-party names, marks, and personal media remain with their respective owners.

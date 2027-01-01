@@ -2,11 +2,16 @@
 
 Approved V2 dark frosted-glass concept for Nihal's 2026 Renault Triber, 10-inch landscape head unit.
 
-## Triber Drive 2.4.0
+## Triber Drive 2.4.1
 
-[**Download Triber Drive v2.4.0 for Android**](https://github.com/Nihal404/Triber-Drive-V2/releases/download/v2.4.0/Triber_Drive_V2_v2.4.0.apk) · [Release notes](https://github.com/Nihal404/Triber-Drive-V2/releases/tag/v2.4.0) · [APK in the repository](downloads/Triber_Drive_V2_v2.4.0.apk)
+[**Download Triber Drive v2.4.1 for Android**](https://github.com/Nihal404/Triber-Drive-V2/releases/download/v2.4.1/Triber_Drive_V2_v2.4.1.apk) · [Release notes](https://github.com/Nihal404/Triber-Drive-V2/releases/tag/v2.4.1) · [APK in the repository](downloads/Triber_Drive_V2_v2.4.1.apk)
 
-Install over the locally signed 2.3.0 build. This package has a new version code and retains that build's settings and fuel history. Keep the original vehicle launcher installed.
+The single full APK updates the matching signed 2.4.0 installation in place. Keep your existing data and factory launcher. Check the following while parked.
+
+1. Hold **Apps → Startup video & welcome → Test animation + welcome**. The welcome begins from the first word during the completed logo. By default the logo forms around 2.15 seconds into the ribbon animation and the voice starts about 3.5 seconds later. The dashboard can appear before the recording finishes. Tap or press Back during the intro to skip it.
+2. For an amplifier that wakes late, use **Welcome voice settings → Voice timing → Logo + 5.0 s**. Choose **At logo** for immediate playback once the logo forms. The app can wait up to three additional seconds for Android audio focus or an unmuted stream. A powered-down amplifier may be invisible to Android. Automatic cooldown starts when the recording completes.
+3. Tap **Display**. Use the slider or the plus and minus buttons. When system control is enabled and the hardware ignores Android's brightness setting, choose **Dashboard dimmer**. This darkens only the launcher. **Reset** restores full launcher brightness.
+4. Test **Volume −** and **Volume +** with music playing. Compare the on-screen Android level with what you hear. Hold **Apps → Volume controls** to select the output. **Player only · USB & welcome** changes the local player and greeting in 5% steps. It cannot adjust external apps or the stereo amplifier. Use the unit's physical controls for those if Android volume has no effect.
 
 ### Drive Music Lite
 
@@ -23,7 +28,7 @@ Open **Drive Music** on the dashboard while parked. This independent GPLv3 adapt
 
 This full APK uses `com.nihal.triberdrive.launcher` and its own signing key. It can coexist with the previous GitHub build. Fuel history and preferences stay in the original install. Keep that app and the factory launcher until testing is complete.
 
-- Hold **Apps** and open **Startup video & welcome**. **Smooth ribbons** draws two paths directly on the Android canvas and starts the six-second animation at the first frame. Tapping skips the intro. The optional video uses 720p at 30 fps.
+- Hold **Apps** and open **Startup video & welcome**. **Smooth ribbons** draws two paths directly on the Android canvas and starts the six-second base animation (extended logo hold when needed) at the first frame. Tapping skips the intro. The optional video uses 720p at 30 fps.
 - As the default Home app, the launcher can play on fresh process launch and detected wake. A normal return from Maps skips the intro. Test on the actual firmware because a stereo can turn off its panel without reporting sleep to Android.
 - **Welcome voice settings** lets you select either bundled offline Captain Nihal recording or your own audio. The automatic voice cooldown defaults to ten minutes. Use **Test animation + welcome** to bypass the cooldown for a preview.
 - Use **Display → Enable sync** to grant system brightness control. The slider works locally without permission. Manual brightness requires confirmation if adaptive brightness is active.
@@ -40,7 +45,7 @@ This full APK uses `com.nihal.triberdrive.launcher` and its own signing key. It 
 
 ## Build and verification
 
-- The project builds one APK. The release workflow verifies the signed package in downloads. Development builds have separate debug keys.
+- The project builds one APK. Development builds have separate debug keys.
 - For an optional local build, open the project in Android Studio using a JDK 17, SDK 35, and a Gradle distribution compatible with Android Gradle Plugin 8.7.3 (Gradle 8.9). Build debug. A Gradle wrapper is not included; generate it locally if desired. The target is API 34; provisional minimum API 23, but actual head-unit firmware must be inspected.
 - With compatible installed Gradle from project root: `gradle :app:verifyDebugApkSize`. On Windows, use `gradle.bat :app:verifyDebugApkSize` if required. This assembles the debug APK and fails if its size is at or above 20,000,000 bytes. Release counterpart: `gradle :app:verifyReleaseApkSize` (release signing separate). Release build enables R8 and resource shrinking.
 - Only install as a normal app on a parked, authorized device after verifying firmware and backups. Keep the original launcher installed/enabled and test recovery before selecting this one as default.
@@ -72,7 +77,7 @@ This full APK uses `com.nihal.triberdrive.launcher` and its own signing key. It 
 ### Weather / settings / boot experience
 - Weather is opt-in: enable from tile or settings. Approximate lat/lon rounded to two decimal places sent over HTTPS to Open-Meteo only during foreground refresh; no background location sharing. Cached result refresh target 45 min; stale label when >2 hours. No fake weather/fuel/media data in actual app.
 - Map/file/phone shortcuts use Android intents; OEM radio/Bluetooth/CAN integrations depend on specific firmware. Launcher-window brightness, music volume and mute.
-- Startup animation and welcome voice each default to ON. Custom audio can be up to 5 MiB and 30 seconds. Automatic welcome cooldown defaults to 10 minutes, adjustable to 0/1/3/5/10/15/20/30/60 minutes; last automatic playback timestamp is persisted, monotonic time on the same identified boot and wall time across reboots. Explicit manual preview does not affect the automatic cooldown. This is not a verified ignition-linked customization; vendor boot/import and suspend/resume need hardware testing.
+- Startup animation and welcome voice each default to ON. Custom audio can be up to 5 MiB and 30 seconds. Automatic welcome cooldown defaults to 10 minutes, adjustable to 0/1/3/5/10/15/20/30/60 minutes; last completed automatic playback timestamp is persisted, monotonic time on the same identified boot and wall time across reboots. Explicit manual preview does not affect the automatic cooldown. This is not a verified ignition-linked customization; vendor boot/import and suspend/resume need hardware testing.
 - Screen curtain: long-press clock or Display, or activate in launcher settings while parked. Black screen or user-selected photo, imported locally as a downsampled JPEG (max edge approximately 1280 pixels), fit center. Static in-app cover, tap or Back to close, closes when launcher pauses or GPS reports movement; no audio pause command, screen-off action or persistent overlay. Dashboard redraw and weather refresh stop while active. Background playback depends on the media app.
 - Phone mirroring: launcher settings allow choosing and opening an installed compatible receiver app; likely receiver labels are prioritized, not guaranteed. Parked-use confirmation and known-motion check. No built-in wireless receiver or protected video bypass; hardware compatibility and receiver app support are required.
 - YouTube is blocked when recent GPS indicates motion. App drawer/fuel editing blocked on known movement. GPS cannot establish that a stationary vehicle is safely parked, so use only when parked.

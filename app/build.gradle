@@ -6,8 +6,8 @@ android {
         applicationId 'com.nihal.triberdrive.launcher'
         minSdk 23
         targetSdk 34
-        versionCode 12
-        versionName '2.4.0'
+        versionCode 13
+        versionName '2.4.1'
     }
     compileOptions {
         sourceCompatibility JavaVersion.VERSION_1_8

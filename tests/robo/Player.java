@@ -66,6 +66,10 @@ public class Player {
     assertEquals("one.mp3",get(a,"title"));Bitmap first=vinyl(v);waitMs(130);
     assertFalse(first.sameAs(vinyl(v)));
     Smoke.shot(v,"local-playing");
+    a.getSharedPreferences("drive_v2",0).edit().putInt("volume_path",3).apply();
+    Smoke.tap(a,Smoke.find(v,"Volume down"));
+    assertEquals(.95f,Shadows.shadowOf(p).getLeftVolume(),.001f);
+    assertEquals(.95f,Shadows.shadowOf(p).getRightVolume(),.001f);
     Smoke.find(v,"Play or pause").performClick();waitMs(100);
     assertFalse(p.isPlaying());assertFalse((boolean)get(a,"playing"));
     Smoke.find(v,"Play or pause").performClick();waitMs(100);assertTrue(p.isPlaying());
@@ -77,6 +81,8 @@ public class Player {
     s.onStartCommand(new Intent("next"),0,4);waitMs(200);
     assertEquals(1,((DriveQueue)get(s,"queue")).index());
     android.media.MediaPlayer p2=(android.media.MediaPlayer)get(s,"player");assertTrue(p2.isPlaying());
+    assertEquals(.95f,Shadows.shadowOf(p2).getLeftVolume(),.001f);
+    System.out.println("PASS USB gain on active player and next song");
     s.onAudioFocusChange(AudioManager.AUDIOFOCUS_LOSS_TRANSIENT);assertFalse(p2.isPlaying());
     s.onAudioFocusChange(AudioManager.AUDIOFOCUS_GAIN);assertTrue(p2.isPlaying());
     s.onStartCommand(new Intent("stop"),0,5);

@@ -86,13 +86,38 @@ public final class MainActivity extends Activity implements LocationListener {
     private final WakeGate wake=new WakeGate();
     private boolean watchingScreen;
     private final Runnable introTimeout=()->{if(previewing)stopStartup();};
-    private final Runnable startWelcome=()->{if(visible&&!knownMoving())welcome.play(false);};
+    private boolean cuePending,cuePreview;
+    private final Runnable startWelcome=()->{
+        if(!cuePending)return;
+        cuePending=false;
+        if(visible&&interactive()&&!knownMoving())welcome.play(cuePreview);
+    };
+    private final Runnable videoCue=new Runnable(){
+        @Override public void run(){
+            if(!cuePending||!(splash instanceof VideoView))return;
+            VideoView v=(VideoView)splash;
+            try{
+                int position=v.getCurrentPosition();
+                if(position<IntroTiming.ARRIVE){handler.postDelayed(this,55);return;}
+                int wait=welcome.waitMs();
+                long extra=IntroTiming.extraHold(wait);
+                if(extra>0){
+                    v.pause();
+                    handler.postDelayed(resumeVideo,extra);
+                }
+                handler.postDelayed(startWelcome,wait);
+            }catch(RuntimeException e){stopStartup();}
+        }
+    };
+    private final Runnable resumeVideo=()->{
+        if(splash instanceof VideoView)try{((VideoView)splash).start();}catch(RuntimeException ignored){stopStartup();}
+    };
     private final android.content.BroadcastReceiver screenEvents=new android.content.BroadcastReceiver(){
         @Override public void onReceive(Context context, Intent intent){
             if(Intent.ACTION_SCREEN_OFF.equals(intent.getAction())){
                 wake.sleep();
                 handler.removeCallbacks(startWelcome);
-                stopStartup();welcome.stop();
+                stopStartup();cuePending=false;welcome.stop();
             }else if(Intent.ACTION_SCREEN_ON.equals(intent.getAction())){
                 wake.interactive(SystemClock.elapsedRealtime());
                 maybeStart();
@@ -109,9 +134,12 @@ public final class MainActivity extends Activity implements LocationListener {
         wake.interactive(now);
         if(!wake.consume(now)||knownMoving()||curtain!=null||ambient!=null)return;
         boolean video=pref.getBoolean("startup_video",true);
-        if(video)showStartup();
         handler.removeCallbacks(startWelcome);
-        handler.postDelayed(startWelcome,video?240L:60L);
+        if(video)showStartup(false,true);
+        else if(welcome.due()){
+            cuePending=true;cuePreview=false;
+            handler.postDelayed(startWelcome,IntroTiming.ARRIVE+welcome.waitMs());
+        }
     }
     private ImageView curtain;private boolean importingCurtain,importingAudio,curtainKeepAwake;
     private final Runnable drawTick=new Runnable(){@Override public void run(){
@@ -158,16 +186,16 @@ public final class MainActivity extends Activity implements LocationListener {
     @Override protected void onPause(){
         wake.pause(SystemClock.elapsedRealtime(),SystemClock.uptimeMillis());
         if(!interactive())wake.sleep();
-        visible=false;handler.removeCallbacks(playbackCheck);music.pause();handler.removeCallbacks(startWelcome);controls.pause();hideAmbient();
+        root.cancelQuick();visible=false;handler.removeCallbacks(playbackCheck);music.pause();handler.removeCallbacks(startWelcome);controls.pause();hideAmbient();
         handler.removeCallbacks(drawTick);detachSessions();unsubscribeLocation();stopStartup();
-        hideCurtain();welcome.stop();super.onPause();
+        hideCurtain();cuePending=false;welcome.stop();super.onPause();
     }
     @Override protected void onDestroy(){
         if(watchingScreen)unregisterReceiver(screenEvents);
         hideAmbient();handler.removeCallbacksAndMessages(null);detachSessions();unsubscribeLocation();
-        stopStartup();hideCurtain();welcome.stop();network.shutdown();io.execute(()->fuelStore.close());io.shutdown();super.onDestroy();
+        stopStartup();hideCurtain();cuePending=false;welcome.stop();network.shutdown();io.execute(()->fuelStore.close());io.shutdown();super.onDestroy();
     }
-    private void refresh(){if(ambient!=null){ambient.invalidate();return;}if(root!=null&&curtain==null&&!previewing&&!isFinishing()&&!isDestroyed()){root.art.invalidate();root.vinyl.invalidate();}}
+    private void refresh(){if(ambient!=null){ambient.invalidate();return;}if(root!=null&&curtain==null&&!previewing&&!isFinishing()&&!isDestroyed()){root.invalidate();root.art.invalidate();root.vinyl.invalidate();}}
     private void scheduleDraw(){handler.removeCallbacks(drawTick);if(visible&&curtain==null&&!previewing&&ambient==null)handler.post(drawTick);}
     private void message(String s){if(!isFinishing())Toast.makeText(this,s,Toast.LENGTH_SHORT).show();}
     private boolean tryOpen(Intent intent){
@@ -191,6 +219,16 @@ public final class MainActivity extends Activity implements LocationListener {
         int key=e.getKeyCode();
         if(key==KeyEvent.KEYCODE_VOLUME_UP||key==KeyEvent.KEYCODE_VOLUME_DOWN||key==KeyEvent.KEYCODE_VOLUME_MUTE)controls.queueRefresh();
         return handled;
+    }
+    boolean greetingPlaying(){return welcome.running();}
+    void refreshGreetingGain(){welcome.gain();}
+    boolean adjustRemote(int direction){
+        if(controller==null||internal||audioOnly||!playing)return false;
+        MediaController.PlaybackInfo info=controller.getPlaybackInfo();
+        if(info==null||info.getPlaybackType()!=MediaController.PlaybackInfo.PLAYBACK_TYPE_REMOTE||
+                info.getVolumeControl()==android.media.VolumeProvider.VOLUME_CONTROL_FIXED)return false;
+        controller.adjustVolume(direction,AudioManager.FLAG_SHOW_UI);
+        return true;
     }
     private void volume(int direction){controls.volume(direction);}
     private void mute(){volume(AudioManager.ADJUST_TOGGLE_MUTE);}
@@ -438,7 +476,7 @@ public final class MainActivity extends Activity implements LocationListener {
         }
         if(req==FUEL_LOC_REQUEST){if(visible)handler.post(()->fuelForm());else pendingFuelForm=true;}
     }
-    @Override public void onLocationChanged(Location l){gps=l;if(curtain!=null&&knownMoving())hideCurtain();if(ambient!=null&&knownMoving())hideAmbient();if(previewing&&knownMoving()){stopStartup();welcome.stop();}refresh();maybeWeather(false);}
+    @Override public void onLocationChanged(Location l){gps=l;if(curtain!=null&&knownMoving())hideCurtain();if(ambient!=null&&knownMoving())hideAmbient();if(previewing&&knownMoving()){stopStartup();cuePending=false;welcome.stop();}refresh();maybeWeather(false);}
     @Override public void onProviderEnabled(String p){if(visible){unsubscribeLocation();subscribeLocation();}}
     @Override public void onProviderDisabled(String p){gps=null;if(visible){unsubscribeLocation();subscribeLocation();}refresh();}
     @Override public void onStatusChanged(String p,int s,Bundle b){}
@@ -556,7 +594,7 @@ public final class MainActivity extends Activity implements LocationListener {
             else if(i==4){
                 pref.edit().putBoolean("video_fallback",!pref.getBoolean("video_fallback",false)).apply();
                 startupSettings();
-            }else {showStartup();if(i==3)welcome.play(true);}
+            }else {showStartup(true,i==3);}
         }).setNegativeButton("Close",null).show();
     }
     private String voiceSourceName(){int n=welcome.source();return n==WelcomeAudio.CUSTOM?"Custom audio":(n==1?"Seat belts":"Welcome back");}
@@ -565,7 +603,7 @@ public final class MainActivity extends Activity implements LocationListener {
         final int minutes=welcome.minutes();
         String cooldown=minutes==0?"Off":minutes+" min";
         String[] options={"Welcome voice: "+(enabled?"ON":"OFF"),"Cooldown: "+cooldown,"Select voice: "+voiceSourceName(),
-            "Import custom voice (audio file)","Preview voice now (manual)","Stop voice / close"};
+            "Import custom voice (audio file)","Preview voice now (manual)","Stop voice / close","Voice timing · "+waitName(welcome.waitMs())};
         new AlertDialog.Builder(this).setTitle("Welcome voice").setItems(options,(d,i)->{
             if(knownMoving()){message("Change voice settings while parked.");return;}
             switch(i){
@@ -574,9 +612,23 @@ public final class MainActivity extends Activity implements LocationListener {
                 case 2:chooseVoice();break;
                 case 3:pickFile("audio/*",WELCOME_AUDIO_REQUEST);break;
                 case 4:message("Starting voice preview…");welcome.play(true);break;
-                case 5:welcome.stop();message("Welcome audio stopped.");break;
+                case 5:cuePending=false;welcome.stop();message("Welcome audio stopped.");break;
+                case 6:
+                    int[] waits={0,1000,2000,3500,5000,7000};
+                    String[] labels=new String[waits.length];int selected=0;
+                    for(int j=0;j<waits.length;j++){
+                        labels[j]=waitName(waits[j]);
+                        if(waits[j]==welcome.waitMs())selected=j;
+                    }
+                    new AlertDialog.Builder(this).setTitle("Start voice while logo is visible")
+                        .setSingleChoiceItems(labels,selected,(dlg,index)->{
+                            pref.edit().putInt("intro_wait",waits[index]).apply();dlg.dismiss();voiceSettings();
+                        }).setNegativeButton("Cancel",null).show();break;
             }
         }).setNegativeButton("Close",null).show();
+    }
+    private String waitName(int ms){
+        return ms==0?"At logo":"Logo + "+(ms/1000f)+" s";
     }
     private void chooseCooldown(){
         int[] values={0,1,3,5,10,15,20,30,60};String[] labels=new String[values.length];int selected=-1;
@@ -629,17 +681,22 @@ public final class MainActivity extends Activity implements LocationListener {
             });
         });
     }
-    private void showStartup(){
+    private void showStartup(boolean preview,boolean sound){
         if(previewing||curtain!=null||root==null||!visible||knownMoving())return;
+        handler.removeCallbacks(startWelcome);welcome.stop();
+        cuePending=sound&&(preview||welcome.due());
+        cuePreview=preview;
+        int wait=cuePending?welcome.waitMs():0;
+        long extra=IntroTiming.extraHold(wait);
         previewing=true;handler.removeCallbacks(drawTick);root.hideForIntro(true);
         if(!pref.getBoolean("video_fallback",false)){
-            final RibbonIntro intro=new RibbonIntro(this,()->{
+            final RibbonIntro intro=new RibbonIntro(this,wait,startWelcome,()->{
                 if(splash instanceof RibbonIntro)stopStartup();
             });
             splash=intro;
             intro.setOnClickListener(view->{handler.removeCallbacks(startWelcome);welcome.stop();stopStartup();});
             root.addView(intro,new FrameLayout.LayoutParams(-1,-1));
-            handler.postDelayed(introTimeout,IntroTiming.DURATION+1200);
+            handler.postDelayed(introTimeout,IntroTiming.DURATION+extra+1600);
             return;
         }
         final VideoView v=new VideoView(this);
@@ -648,14 +705,15 @@ public final class MainActivity extends Activity implements LocationListener {
         if(Build.VERSION.SDK_INT>=26)v.setAudioFocusRequest(AudioManager.AUDIOFOCUS_NONE);
         root.addView(v,new FrameLayout.LayoutParams(-1,-1));
         v.setOnCompletionListener(mp->{if(splash==v)stopStartup();});
-        v.setOnErrorListener((mp,what,extra)->{if(splash==v){stopStartup();message("Startup animation unavailable.");}return true;});
+        v.setOnErrorListener((mp,what,errorCode)->{if(splash==v){stopStartup();message("Startup animation unavailable.");}return true;});
         v.setOnClickListener(view->{handler.removeCallbacks(startWelcome);welcome.stop();stopStartup();});
         v.setOnTouchListener((view,e)->{if(e.getActionMasked()==MotionEvent.ACTION_UP)view.performClick();return true;});
         v.setOnPreparedListener(mp->{
             if(splash!=v)return;
             mp.setVolume(0,0);
             handler.removeCallbacks(introTimeout);
-            handler.postDelayed(introTimeout,7500L);
+            handler.postDelayed(introTimeout,7500L+extra);
+            if(cuePending)handler.postDelayed(videoCue,1500);
         });
         handler.postDelayed(introTimeout,9000L);
         try{
@@ -665,6 +723,8 @@ public final class MainActivity extends Activity implements LocationListener {
     }
     private void stopStartup(){
         handler.removeCallbacks(introTimeout);
+        handler.removeCallbacks(videoCue);handler.removeCallbacks(resumeVideo);
+        if(previewing){handler.removeCallbacks(startWelcome);cuePending=false;}
         if(splash==null&&!previewing)return;
         previewing=false;
         if(splash!=null){
@@ -812,7 +872,7 @@ public final class MainActivity extends Activity implements LocationListener {
     }
     @Override public void onBackPressed(){
         if(ambient!=null){hideAmbient();return;}if(curtain!=null){hideCurtain();return;}
-        if(previewing){handler.removeCallbacks(startWelcome);stopStartup();welcome.stop();return;}
+        if(previewing){handler.removeCallbacks(startWelcome);stopStartup();cuePending=false;welcome.stop();return;}
         // On the Home dashboard Back must not tear down the task or a playback client.
         if(isTaskRoot()&&getIntent()!=null&&getIntent().hasCategory(Intent.CATEGORY_HOME))return;
         if(playing||DriveMusicService.current()!=null){moveTaskToBack(true);return;}
@@ -928,10 +988,60 @@ public final class MainActivity extends Activity implements LocationListener {
             for(int i=2+spots.size();i<getChildCount();i++)getChildAt(i).layout(0,0,g.width,g.height);
             if(debugTouch&&changed)android.util.Log.d("TriberTouch","dashboard layout "+g.width+"x"+g.height+" hotspots="+spots.size());
         }
+        private View captured;
+        private boolean cancelled,held;
+        private final Runnable longDisplay=()->{
+            if(captured!=null&&!cancelled&&captured.isLongClickable()){
+                held=captured.performLongClick();
+                if(captured!=null)captured.setPressed(false);
+            }
+        };
+        // Route a single tap in the quick-control strip. The status bar and
+        // letterbox offsets use exactly the same transform as the painted buttons.
+        private View quickTarget(MotionEvent event){
+            if(geometry==null||geometry.scale<=0||previewing||curtain!=null||ambient!=null)return null;
+            float x=(event.getX()-geometry.dx)/geometry.scale;
+            float y=(event.getY()-geometry.dy)/geometry.scale;
+            if(y<921||y>1056)return null;
+            for(Hotspot h:spots){
+                if(h.y!=945||h.x<326||!h.v.isShown())continue;
+                if(x>=h.x-10&&x<h.x+h.w+10)return h.v;
+            }
+            return null;
+        }
         @Override public boolean dispatchTouchEvent(MotionEvent event){
-            boolean handled=super.dispatchTouchEvent(event);
-            if(debugTouch&&event.getActionMasked()==MotionEvent.ACTION_DOWN)android.util.Log.d("TriberTouch","dashboard touch down handled="+handled);
-            return handled;
+            int action=event.getActionMasked();
+            if(action==MotionEvent.ACTION_DOWN){
+                cancelQuick();
+                captured=quickTarget(event);
+                if(captured!=null){
+                    held=false;cancelled=false;captured.setPressed(true);
+                    if(captured.isLongClickable())postDelayed(longDisplay,750);
+                    return true;
+                }
+            }else if(captured!=null){
+                if(action==MotionEvent.ACTION_CANCEL){cancelQuick();return true;}
+                if(event.getPointerCount()>1||quickTarget(event)!=captured){
+                    cancelled=true;captured.setPressed(false);removeCallbacks(longDisplay);
+                }
+                if(action==MotionEvent.ACTION_UP){
+                    View target=captured;
+                    boolean click=!held&&!cancelled;
+                    cancelQuick();
+                    if(click)target.performClick();
+                }
+                return true;
+            }
+            return super.dispatchTouchEvent(event);
+        }
+        void cancelQuick(){
+            removeCallbacks(longDisplay);
+            if(captured!=null)captured.setPressed(false);
+            captured=null;
+        }
+        @Override protected void dispatchDraw(Canvas canvas){
+            super.dispatchDraw(canvas);
+            if(controls.shadeAlpha>0)canvas.drawColor(controls.shadeAlpha<<24);
         }
 
     }
@@ -1034,6 +1144,10 @@ public final class MainActivity extends Activity implements LocationListener {
             boolean muted=controls.muted;rect(1744,712,112,76,18,PANEL2,BORDER);icon(muted?"mute":"vol",1780,729,40,muted?GOLD:MUTED);
             if(pos/1000!=displayedSecond){displayedSecond=pos/1000;positionText=time(pos);}long total=audioOnly?0:duration;if(total!=displayedDuration){displayedDuration=total;durationText=total>0?time(total):"—";}
             txt(positionText,800,819,22,MUTED,false);txt(durationText,1860,819,22,MUTED,false,Paint.Align.RIGHT);rect(852,839,948,8,4,0xff52595f,0);if(duration>0){float done=948*Math.min(1f,(float)pos/duration);if(done>0)rect(852,839,done,8,4,GOLD,0);circle(852+done,843,8,GOLD,0,1);}
+            if(!controls.notice.isEmpty()){
+                rect(795,50,1070,80,24,0xff1f282f,GOLD);
+                center(fitted(controls.notice,31,1000,true),1330,90,31,GOLD,true);
+            }
             dock(792,"pin","Maps",false);dock(1009,"youtube","YouTube",false);dock(1226,"apps","Apps",true);dock(1443,"files","Files",false);dock(1660,"phone","Phone",false);
             c.restore();
         }

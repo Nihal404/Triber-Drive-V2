@@ -15,6 +15,7 @@ import android.media.AudioManager;
 import android.database.ContentObserver;
 import android.net.Uri;
 import android.provider.Settings;
+import android.view.KeyEvent;
 import android.view.Window;
 import android.view.WindowManager;
 import android.widget.*;
@@ -52,7 +53,8 @@ final class QuickControls {
 
     void resume() {
         active=true;
-        setLevel(host.getWindow(), canSync() ? -1 : prefs.getInt("local_level",-1));
+        setLevel(host.getWindow(),-1);
+        shade(syncDisplay()?100:prefs.getInt("local_level",100));
         readAudio();
         if(!watching){
             try{
@@ -62,7 +64,7 @@ final class QuickControls {
         }
         if(returnToDisplay){
             returnToDisplay=false;
-            if(canSync()) prefs.edit().remove("local_level").apply();
+            if(canSync()){prefs.edit().remove("local_level").putBoolean("dashboard_only",false).apply();shade(100);}
             handler.post(()->{if(active&&!host.isFinishing())brightness();});
         }
         if (!registered) {
@@ -84,7 +86,7 @@ final class QuickControls {
     }
 
     void pause() {
-        active=false;
+        active=false;handler.removeCallbacks(checkVolume);handler.removeCallbacks(clearNotice);notice="";
         handler.removeCallbacks(readBack);
         if(watching){
             host.getContentResolver().unregisterContentObserver(changes);
@@ -175,7 +177,7 @@ final class QuickControls {
     private final Runnable readBack=()->{
         if(!active)return;
         readAudio();
-        if(display!=null&&display.isShowing()&&!dragging&&canSync())updateSlider();
+        if(display!=null&&display.isShowing()&&!dragging&&syncDisplay())updateSlider();
     };
     private final ContentObserver changes=new ContentObserver(handler){
         @Override public void onChange(boolean selfChange){queueRefresh();}
@@ -187,11 +189,42 @@ final class QuickControls {
         handler.postDelayed(readBack,150);
     }
 
+    private static final int LOCAL=3,AUTO=4,WINDOW_KEYS=5;
+    private int mode(){return prefs.getInt("volume_path",AUTO);}
+    private int before,requested;
+    private boolean beforeMuted;
+    String notice="";
+    private final Runnable clearNotice=this::hideNotice;
+    private void hideNotice(){notice="";redraw.run();}
+    private void show(String value){
+        notice=value;redraw.run();
+        handler.removeCallbacks(clearNotice);
+        handler.postDelayed(clearNotice,1700);
+    }
+    static float playerGain(SharedPreferences p){
+        return Math.max(0,Math.min(100,p.getInt("player_gain",100)))/100f;
+    }
+    private void changeGain(int direction){
+        int old=prefs.getInt("player_gain",100);
+        int next=direction==AudioManager.ADJUST_TOGGLE_MUTE ?
+            (old==0?prefs.getInt("last_gain",50):0) : Math.min(100,Math.max(0,old+direction*5));
+        SharedPreferences.Editor e=prefs.edit().putInt("player_gain",next);
+        if(old>0 && next==0)e.putInt("last_gain",old);
+        e.apply();
+        DriveMusicService service=DriveMusicService.current();
+        if(service!=null)service.applyGain();
+        ((MainActivity)host).refreshGreetingGain();
+        readAudio();
+        show("USB & welcome  ·  "+next+"%");
+    }
     private void readAudio(){
         boolean silent=false;
         String label="Android audio unavailable";
         try{
-            if(audio!=null){
+            if(mode()==LOCAL || (mode()==AUTO&&audio!=null&&audio.isVolumeFixed()&&playerGain(prefs)<1f)){
+                int level=prefs.getInt("player_gain",100);
+                silent=level==0;label="Player  "+level+"%";
+            }else if(audio!=null){
                 int current=audio.getStreamVolume(MUSIC);
                 int max=audio.getStreamMaxVolume(MUSIC);
                 silent=audio.isStreamMute(MUSIC)||current==0;
@@ -203,42 +236,92 @@ final class QuickControls {
             muted=silent;volumeLabel=label;redraw.run();
         }
     }
+    private final Runnable checkVolume=new Runnable(){
+        @Override public void run(){
+            if(!active)return;
+            try{
+                readAudio();
+                int now=audio.getStreamVolume(MUSIC);
+                if(now!=before||beforeMuted!=audio.isStreamMute(MUSIC)){
+                    show(volumeLabel);return;
+                }
+                if(requested==AudioManager.ADJUST_RAISE && now>=audio.getStreamMaxVolume(MUSIC)){
+                    show("Android media at maximum");return;
+                }
+                if(requested==AudioManager.ADJUST_LOWER && now<=0){
+                    show("Android media at minimum");return;
+                }
+                show("No Android change · Hold Apps for volume options");
+            }catch(RuntimeException ex){show("Use the stereo volume keys");}
+        }
+    };
 
     void volume(int direction){
-        if(audio==null){tell("Android volume unavailable.");return;}
+        handler.removeCallbacks(checkVolume);
+        int mode=mode();
+        if(mode==LOCAL){changeGain(direction);return;}
+        if(audio==null){show("Android volume unavailable");return;}
         try{
-            if(audio.isVolumeFixed()){tell("Android reports fixed volume. Use the stereo controls.");return;}
-            int mode=prefs.getInt("volume_path",2);
+            if(audio.isVolumeFixed()&&mode!=WINDOW_KEYS){
+                if(mode==AUTO&&(DriveMusicService.current()!=null||((MainActivity)host).greetingPlaying()||playerGain(prefs)<1f)){
+                    changeGain(direction);return;
+                }
+                show("Fixed output · Use stereo keys");return;
+            }
+            before=audio.getStreamVolume(MUSIC);beforeMuted=audio.isStreamMute(MUSIC);requested=direction;
             int flags=AudioManager.FLAG_SHOW_UI;
-            if(mode==0){
-                // Let Android choose the current output, as it does for hardware keys.
+            if(mode==WINDOW_KEYS){
+                // Dispatch only through our own foreground window. No global input injection.
+                int key=direction==AudioManager.ADJUST_TOGGLE_MUTE?KeyEvent.KEYCODE_VOLUME_MUTE:
+                        direction>0?KeyEvent.KEYCODE_VOLUME_UP:KeyEvent.KEYCODE_VOLUME_DOWN;
+                host.dispatchKeyEvent(new KeyEvent(KeyEvent.ACTION_DOWN,key));
+                host.dispatchKeyEvent(new KeyEvent(KeyEvent.ACTION_UP,key));
+            }else if(mode==0){
                 audio.adjustVolume(direction,flags);
             }else if(mode==2 && direction!=AudioManager.ADJUST_TOGGLE_MUTE){
                 int min=Build.VERSION.SDK_INT>=28?audio.getStreamMinVolume(MUSIC):0;
-                int next=Math.max(min,Math.min(audio.getStreamMaxVolume(MUSIC),audio.getStreamVolume(MUSIC)+direction));
+                int next=Math.max(min,Math.min(audio.getStreamMaxVolume(MUSIC),before+direction));
                 audio.setStreamVolume(MUSIC,next,flags);
-            }else{
+            }else if(mode!=AUTO || !((MainActivity)host).adjustRemote(direction)){
                 audio.adjustStreamVolume(MUSIC,direction,flags);
+            }else{
+                show("Sent to active player");return;
             }
-            readAudio();
-            queueRefresh();
-        }catch(RuntimeException ignored){tell("Try a different volume mode in launcher settings.");}
+            readAudio();show(volumeLabel);
+            handler.postDelayed(checkVolume,380);
+        }catch(RuntimeException ignored){show("Volume blocked · Hold Apps for options");}
     }
 
     void volumeOptions(){
         readAudio();
-        String[] modes={"Active output · Android volume keys","Media stream · relative","Media stream · direct steps"};
-        new AlertDialog.Builder(host).setTitle("Volume controls")
-            .setSingleChoiceItems(modes,prefs.getInt("volume_path",2),(d,i)->{
+        String[] modes={"Android active output","Media stream · relative","Media stream · direct steps",
+            "Player only · USB & welcome","Auto · media or remote session","Android window volume keys"};
+        int saved=prefs.getInt("player_gain",100);
+        new AlertDialog.Builder(host).setTitle("Volume controls · USB & welcome "+saved+"%")
+            .setSingleChoiceItems(modes,mode(),(d,i)->{
                 prefs.edit().putInt("volume_path",i).apply();
-                d.dismiss();
-                tell("Test Volume + or − and compare with the stereo.");
+                handler.removeCallbacks(checkVolume);
+                d.dismiss();readAudio();
+                if(i!=LOCAL && saved<100){
+                    new AlertDialog.Builder(host).setTitle("USB & welcome audio")
+                        .setMessage("These will stay at "+saved+"% of media volume. Restore full player volume?")
+                        .setNegativeButton("Keep "+saved+"%",null)
+                        .setPositiveButton("Restore 100%",(dialog,which)->{
+                            prefs.edit().putInt("player_gain",100).apply();
+                            DriveMusicService service=DriveMusicService.current();
+                            if(service!=null)service.applyGain();
+                            ((MainActivity)host).refreshGreetingGain();
+                            readAudio();
+                        }).show();
+                    return;
+                }
+                tell(i==LOCAL?"Changes USB and welcome audio only.":"Test Volume + or − and compare with the stereo.");
             }).setNegativeButton("Close",null)
             .setNeutralButton("Check device",(d,i)->new AlertDialog.Builder(host)
                 .setTitle(Build.MANUFACTURER+" "+Build.MODEL)
                 .setMessage("Android "+Build.VERSION.RELEASE+" · API "+Build.VERSION.SDK_INT+"\n"+volumeLabel+
                         "\nBrightness permission: "+(canSync()?"granted":"off")+
-                        "\nIf the Android value changes but the speakers do not, this stereo may have a separate amplifier controller.")
+                        "\nIf Android changes but the speakers do not, try Player only for USB and welcome audio. Use stereo keys for the amplifier.")
                 .setPositiveButton("OK",null).show()).show();
     }
 
@@ -255,10 +338,17 @@ final class QuickControls {
         return getSetting(Settings.System.SCREEN_BRIGHTNESS_MODE,0)==Settings.System.SCREEN_BRIGHTNESS_MODE_AUTOMATIC;
     }
 
+    private boolean syncDisplay(){return canSync()&&!prefs.getBoolean("dashboard_only",false);}
+    int shadeAlpha;
+    private void shade(int value){
+        shadeAlpha=Math.round((100-Math.max(5,Math.min(100,value)))*2.12f);
+        host.getWindow().getDecorView().invalidate();
+        redraw.run();
+    }
     private void updateSlider(){
-        int percent=Math.round(100f*getSetting(Settings.System.SCREEN_BRIGHTNESS,160)/255f);
-        boolean sync=canSync();
-        if(!sync)percent=prefs.getInt("local_level",percent);
+        boolean sync=syncDisplay();
+        int percent=sync ? Math.round(100f*getSetting(Settings.System.SCREEN_BRIGHTNESS,160)/255f)
+                :prefs.getInt("local_level",100);
         percent=Math.max(5,Math.min(100,percent));
         slider.setProgress(percent-5);
         display.setTitle((sync?"System":"Launcher")+" brightness · "+percent+"%");
@@ -274,15 +364,12 @@ final class QuickControls {
         }
     }
 
-    private void local(int value){
-        prefs.edit().putInt("local_level",value).apply();
-        setLevel(host.getWindow(),value);
-        setLevel(display.getWindow(),value);
-        display.setTitle("Launcher brightness · "+value+"%");
-    }
-
     private void commitLevel(int percent){
-        if(!canSync()){local(percent);return;}
+        if(display==null)return;
+        if(!syncDisplay()){
+            prefs.edit().putInt("local_level",percent).apply();
+            shade(percent);updateSlider();return;
+        }
         ContentResolver resolver=host.getContentResolver();
         try{
             int raw=Math.round(percent*255f/100);
@@ -301,53 +388,67 @@ final class QuickControls {
             }
             if(!Settings.System.putInt(resolver,Settings.System.SCREEN_BRIGHTNESS,raw))
                 throw new IllegalStateException();
-            prefs.edit().remove("local_level").apply();
-            setLevel(host.getWindow(),-1);
-            setLevel(display.getWindow(),-1);
+            display.setTitle("System brightness · "+percent+"%");
+            slider.setProgress(percent-5);
             queueRefresh();
         }catch(RuntimeException e){
-            local(percent);
-            tell("System brightness rejected. Adjusting the launcher only.");
+            prefs.edit().putBoolean("dashboard_only",true).apply();
+            commitLevel(percent);tell("Using the dashboard dimmer.");
         }
     }
-
+    private void step(int delta){
+        if(slider!=null)commitLevel(Math.max(5,Math.min(100,slider.getProgress()+5+delta)));
+    }
     void brightness(){
         if(display!=null&&display.isShowing())return;
-        boolean sync=canSync();
+        boolean sync=syncDisplay();
+        LinearLayout row=new LinearLayout(host);
+        row.setGravity(android.view.Gravity.CENTER_VERTICAL);
+        Button minus=new Button(host),plus=new Button(host);
+        minus.setText("−");plus.setText("+");minus.setTextSize(26);plus.setTextSize(26);
+        minus.setContentDescription("Brightness down");plus.setContentDescription("Brightness up");
+        minus.setOnClickListener(v->step(-10));plus.setOnClickListener(v->step(10));
         slider=new SeekBar(host);
         slider.setMax(95);
         slider.setContentDescription("Launcher brightness");
-        int pad=Math.round(20*host.getResources().getDisplayMetrics().density);
+        int pad=Math.round(16*host.getResources().getDisplayMetrics().density);
         slider.setPadding(pad,pad,pad,pad);
+        row.setPadding(pad,0,pad,0);
+        row.addView(minus,new LinearLayout.LayoutParams(pad*4,-2));
+        row.addView(slider,new LinearLayout.LayoutParams(0,pad*4,1));
+        row.addView(plus,new LinearLayout.LayoutParams(pad*4,-2));
         AlertDialog.Builder b=new AlertDialog.Builder(host).setTitle("Brightness")
-            .setView(slider).setPositiveButton("Done",null);
-        if(!sync)b.setNeutralButton("Enable sync",(d,i)->permission())
-            .setNegativeButton("Reset",(d,i)->{
-                prefs.edit().remove("local_level").apply();
-                setLevel(host.getWindow(),-1);
-            });
+            .setView(row).setPositiveButton("Done",null);
+        if(!sync)b.setNegativeButton("Reset",(d,i)->{
+            prefs.edit().remove("local_level").apply();shade(100);
+        });
+        b.setNeutralButton(sync?"Dashboard dimmer":"Enable sync",(d,i)->{
+            if(!sync&&!canSync()){permission();return;}
+            prefs.edit().putBoolean("dashboard_only",sync).apply();
+            shade(sync?prefs.getInt("local_level",100):100);
+            handler.post(()->{if(active&&!host.isFinishing())brightness();});
+        });
         display=b.create();
+        final AlertDialog own=display;
         updateSlider();
         slider.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener(){
             public void onStartTrackingTouch(SeekBar bar){dragging=true;}
             public void onProgressChanged(SeekBar bar,int progress,boolean fromUser){
-                if(!fromUser)return;
+                if(!fromUser||display!=own)return;
                 int level=progress+5;
                 if(!dragging){commitLevel(level);return;}
-                if(!canSync()){local(level);return;}
-                display.setTitle("System brightness · "+level+"%");
-                setLevel(display.getWindow(),level);
+                display.setTitle((syncDisplay()?"System":"Launcher")+" brightness · "+level+"%");
+                if(syncDisplay())setLevel(display.getWindow(),level);else shade(level);
             }
             public void onStopTrackingTouch(SeekBar bar){
                 dragging=false;
-                if(display==null)return;
+                if(display!=own)return;
                 setLevel(display.getWindow(),-1);
                 commitLevel(bar.getProgress()+5);
             }
         });
-        display.setOnDismissListener(d->{dragging=false;display=null;slider=null;});
+        display.setOnDismissListener(d->{if(display==own){dragging=false;display=null;slider=null;}});
         display.show();
         if(display.getWindow()!=null)display.getWindow().clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND);
-        setLevel(display.getWindow(),sync?-1:prefs.getInt("local_level",-1));
     }
 }

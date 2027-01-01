@@ -193,6 +193,12 @@ public final class DriveMusicService extends Service implements AudioManager.OnA
             finishPlayback();
         }else load();
     }
+    void applyGain(){
+        if(player!=null&&prepared)try{
+            float level=QuickControls.playerGain(getSharedPreferences("drive_v2",0));
+            player.setVolume(level,level);
+        }catch(RuntimeException ignored){}
+    }
     private void play(){
         if(closed)return;
         transientLoss=false;playWhenReady=true;
@@ -205,7 +211,7 @@ public final class DriveMusicService extends Service implements AudioManager.OnA
                 hasFocus=result==AudioManager.AUDIOFOCUS_REQUEST_GRANTED;
                 if(!hasFocus){pause(false);return;}
             }
-            player.start();publish(STATE_PLAYING);
+            applyGain();player.start();publish(STATE_PLAYING);
         }catch(RuntimeException e){failed();}
     }
     private void abandon(){

@@ -15,15 +15,17 @@ final class RibbonIntro extends View {
     private final Path trajectory=new Path(), segment=new Path();
     private final PathMeasure path;
     private final float lead,length;
-    private final Runnable complete;
+    private final Runnable complete,logo;
+    private final long wait;
+    private boolean signalled;
     private long start=-1;
     @Override protected void onDetachedFromWindow(){
-        removeCallbacks(complete);
+        removeCallbacks(complete);removeCallbacks(logo);
         super.onDetachedFromWindow();
     }
-    RibbonIntro(Context context,Runnable complete){
+    RibbonIntro(Context context,long wait,Runnable logo,Runnable complete){
         super(context);
-        this.complete=complete;
+        this.complete=complete;this.logo=logo;this.wait=wait;
         setBackgroundColor(Color.BLACK);
         setContentDescription("Startup animation. Tap to skip.");
         ink.setColor(Color.WHITE);
@@ -47,9 +49,10 @@ final class RibbonIntro extends View {
         long now=SystemClock.uptimeMillis();
         if(start<0){
             start=now;
-            postDelayed(complete,IntroTiming.DURATION);
+            postDelayed(complete,IntroTiming.DURATION+IntroTiming.extraHold(wait));
         }
-        long elapsed=Math.max(0,now-start);
+        long actual=Math.max(0,now-start);
+        long elapsed=IntroTiming.timeline(actual,wait);
         float u=IntroTiming.progress(elapsed);
         float head=42+(length-42)*u;
         float tail=lead*IntroTiming.tail(u);
@@ -65,7 +68,11 @@ final class RibbonIntro extends View {
         c.restore();
         if(elapsed>=IntroTiming.DURATION)return;
         if(elapsed>=IntroTiming.ARRIVE && elapsed<IntroTiming.LEAVE){
-            postInvalidateDelayed(IntroTiming.LEAVE-elapsed);
+            if(!signalled){
+                signalled=true;
+                postDelayed(logo,Math.max(0,IntroTiming.ARRIVE+wait-actual));
+            }
+            postInvalidateDelayed(IntroTiming.LEAVE+IntroTiming.extraHold(wait)-actual);
         }else postInvalidateOnAnimation();
     }
 }
